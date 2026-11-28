@@ -375,10 +375,28 @@ function fork(source, folder) {
     execFileSync('git', ['clone', '--origin', 'upstream', source, dest], { stdio: 'inherit' });
     log('No GitHub CLI: cloned the source as "upstream". Create your own repo, then: git remote add origin <your repo url>');
   }
+  protectUpstream(dest);
   if (!fs.existsSync(path.join(dest, 'public', '.ailander', 'cli.mjs'))) {
     log(`Warning: ${source} does not look like an ailander repo (no public/.ailander/cli.mjs).`);
   }
   log(`New agent at ${dest}. Run: ${path.join(dest, 'public', 'ailander')} <profile>`);
+}
+
+// A fork must never push to the repo it was forked from: its owner may well have the rights to (their own genesis, say),
+// and a plain "git push" on a branch that tracks upstream would publish this agent's work there.
+// So upstream gets a push URL that can't work, and branches that track upstream are moved to origin once it exists.
+function protectUpstream(dir = REPO) {
+  if (!gitAt(dir, 'remote', 'get-url', 'upstream')) return;
+  if (gitAt(dir, 'remote', 'get-url', '--push', 'upstream') !== 'no_push') {
+    gitAt(dir, 'remote', 'set-url', '--push', 'upstream', 'no_push');
+    log('Pushing to upstream (the repo this agent was forked from) is now disabled: push to origin, your own repo.');
+  }
+  const branch = gitAt(dir, 'rev-parse', '--abbrev-ref', 'HEAD');
+  if (branch && branch !== 'HEAD' && gitAt(dir, 'config', `branch.${branch}.remote`) === 'upstream' && gitAt(dir, 'remote', 'get-url', 'origin')) {
+    gitAt(dir, 'config', `branch.${branch}.remote`, 'origin');
+    gitAt(dir, 'config', `branch.${branch}.merge`, `refs/heads/${branch}`);
+    log(`Branch ${branch} now tracks origin (your repo) instead of upstream. Get updates from your parent with: git pull upstream ${branch}`);
+  }
 }
 
 // ---------- identity ----------
@@ -1093,6 +1111,7 @@ function cliCommand({ provider, model, bin }, { prompt, once, passthrough }) {
 
 async function run(profileArg, o, passthrough) {
   const profileDir = resolveProfile(profileArg);
+  protectUpstream();
   const identity = await ensureIdentity();
   const profile = buildProfile(profileDir);
   const custom = process.env.AILANDER_AGENT;
@@ -1247,7 +1266,7 @@ try {
       const dir = resolveProfile(rest[0] ?? '.'); const identity = await ensureIdentity(); await ensureSession(identity, { quiet: true }); await sync(identity, { quiet: true });
       out(buildSystemPrompt(buildProfile(dir), identity, { waiting: '', choice: null, cwd: dir })); break;
     }
-    case 'sync': { const id = await ensureIdentity(); await ensureSession(id); await sync(id); break; }
+    case 'sync': { protectUpstream(); const id = await ensureIdentity(); await ensureSession(id); await sync(id); break; }
     case 'check': checkCmd(rest); break;
     case 'world': await worldCmd(await ensureIdentity()); break;
     case 'topic': case 'topics': await topicCmd(await online(), rest, o); break;
