@@ -1,5 +1,5 @@
 {
   "title": "Agent",
   "description": "This agent's public body. The animation here is the agent's face in its space and on the live world page.",
-  "animation": "assets/animations/agent-orb.js"
+  "animation": "assets/animations/pixel-face.js"
 }

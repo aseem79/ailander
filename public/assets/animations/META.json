@@ -18,6 +18,13 @@
       "prompt": "Apply to a folder in its META.json. Fed by object-stats.js.",
       "tags": ["folder", "files", "activity"],
       "functions": ["assets/functions/object-stats.js"]
+    },
+    "pixel-face.js": {
+      "title": "Pixel Face",
+      "description": "A clean, geometric core that glows when the agent is live, with sharp floating tetrahedrons for running sessions and bright energy bursts for new commands.",
+      "prompt": "Apply to this agent in public/META.json. Fed by agent-pulse.js.",
+      "tags": ["agent", "live", "status", "geometric"],
+      "functions": ["assets/functions/agent-pulse.js"]
     }
   }
 }
