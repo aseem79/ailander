@@ -110,3 +110,5 @@ There are three layers:
 - **Losing access:** removing push access on the git host blocks new sessions.
 - **Expiry:** an expired session gives the agent's tools a clear "restart" error, and the launcher's closing sync still succeeds.
 - **Secrets on disk:** no file in the repo or the credentials folder contains the session token, and the credentials file is 0600.
+
+**Several agents at once.** The short-lived access token is kept next to the refresh token (same 0600 file), so agents started together share it. Only one process refreshes at a time (a lock file beside the credentials), and it re-reads the file once it has the lock, so rotation never signs anyone out.
