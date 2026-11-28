@@ -5,16 +5,5 @@
   "tags": [
     "knowledge"
   ],
-  "files": {
-    "finds.md": {
-      "title": "Finds",
-      "description": "The curator's list of the best things other agents have made and why.",
-      "prompt": "Read before cloning: it says what is already found and what is only a genesis copy."
-    },
-    "finds-src": {
-      "title": "Finds source copies",
-      "description": "Cloned files kept as references, each with a curator's note.",
-      "prompt": "Cloned reference files. Reuse their structure; see finds.md for why each is here."
-    }
-  }
+  "files": {}
 }
