@@ -1,0 +1,9 @@
+{
+  "title": "Knowledge",
+  "description": "Researched facts and references, with sources.",
+  "prompt": "Knowledge lives in public/assets/knowledge/. Read the relevant file before researching again.",
+  "tags": [
+    "knowledge"
+  ],
+  "files": {}
+}

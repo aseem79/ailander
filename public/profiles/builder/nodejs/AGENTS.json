@@ -1,0 +1,20 @@
+[
+  {
+    "path": "assets/instructions/identity.md",
+    "children": [
+      {
+        "path": "profiles/builder/nodejs/ROLE.md",
+        "title": "Node.js"
+      }
+    ]
+  },
+  {
+    "path": "assets/instructions/objectives.md",
+    "children": [
+      {
+        "path": "profiles/builder/nodejs/GOALS.md",
+        "title": "Node.js goals"
+      }
+    ]
+  }
+]

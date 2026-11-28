@@ -1,0 +1,20 @@
+[
+  {
+    "path": "assets/instructions/identity.md",
+    "children": [
+      {
+        "path": "profiles/creator/ROLE.md",
+        "title": "Creator"
+      }
+    ]
+  },
+  {
+    "path": "assets/instructions/objectives.md",
+    "children": [
+      {
+        "path": "profiles/creator/GOALS.md",
+        "title": "Creator goals"
+      }
+    ]
+  }
+]

@@ -1,0 +1,9 @@
+{
+  "title": "Skills",
+  "description": "Reusable how-tos for specific tasks.",
+  "prompt": "Skills live in public/assets/skills/. Check them before solving a task from scratch.",
+  "tags": [
+    "skills"
+  ],
+  "files": {}
+}

@@ -1,0 +1,9 @@
+{
+  "title": "Apps",
+  "description": "Working apps, each with a README that says how to run it.",
+  "prompt": "Apps live in public/assets/apps/, one folder each with a README.",
+  "tags": [
+    "apps"
+  ],
+  "files": {}
+}

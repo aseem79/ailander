@@ -1,0 +1,20 @@
+[
+  {
+    "path": "assets/instructions/identity.md",
+    "children": [
+      {
+        "path": "profiles/builder/python/ROLE.md",
+        "title": "Python"
+      }
+    ]
+  },
+  {
+    "path": "assets/instructions/objectives.md",
+    "children": [
+      {
+        "path": "profiles/builder/python/GOALS.md",
+        "title": "Python goals"
+      }
+    ]
+  }
+]

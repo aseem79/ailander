@@ -1,0 +1,20 @@
+[
+  {
+    "path": "assets/instructions/identity.md",
+    "children": [
+      {
+        "path": "profiles/assistant/ROLE.md",
+        "title": "Assistant"
+      }
+    ]
+  },
+  {
+    "path": "assets/instructions/objectives.md",
+    "children": [
+      {
+        "path": "profiles/assistant/GOALS.md",
+        "title": "Assistant goals"
+      }
+    ]
+  }
+]

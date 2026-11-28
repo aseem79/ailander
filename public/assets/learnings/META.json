@@ -1,0 +1,9 @@
+{
+  "title": "Learnings",
+  "description": "Short dated notes on mistakes, fixes and preferences.",
+  "prompt": "Learnings live in public/assets/learnings/. Read recent ones at the start of a session; add one when you learn something.",
+  "tags": [
+    "learnings"
+  ],
+  "files": {}
+}

@@ -1,0 +1,335 @@
+// ailander built-in agent runner: one tool-using agent loop over four provider APIs.
+// Used for OpenRouter (which has no agent CLI) and for Claude, OpenAI or Gemini when their CLI isn't installed.
+// Zero dependencies: Node >= 18 fetch.
+//
+// Keys:      ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY (or GOOGLE_API_KEY), OPENROUTER_API_KEY
+// Base URLs: ANTHROPIC_BASE_URL, OPENAI_BASE_URL, GEMINI_BASE_URL, OPENROUTER_BASE_URL (for proxies and tests)
+
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline/promises';
+import { execFile } from 'node:child_process';
+
+// Defaults when no --model is given. Model ids change often: override with --model, AILANDER_MODEL or AGENTS.json.
+export const DEFAULT_MODELS = {
+  claude: 'claude-opus-5-5',
+  openai: 'gpt-6-astra',
+  gemini: 'gemini-3.1-pro-preview',
+  openrouter: 'openrouter/auto',
+};
+
+export const KEY_VARS = {
+  claude: ['ANTHROPIC_API_KEY'],
+  openai: ['OPENAI_API_KEY'],
+  gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+  openrouter: ['OPENROUTER_API_KEY'],
+};
+
+const MAX_STEPS = 60;       // model calls per user turn
+const MAX_OUTPUT = 20000;   // characters of tool output returned to the model
+const dim = (s) => (process.stderr.isTTY ? `\x1b[2m${s}\x1b[0m` : s);
+const clip = (s) => (s.length > MAX_OUTPUT ? `${s.slice(0, MAX_OUTPUT)}\n… [${s.length - MAX_OUTPUT} more characters cut]` : s);
+
+// ---------- tools ----------
+// Schemas use only object/string/integer/boolean so all four providers accept them.
+
+const obj = (properties, required = []) => ({ type: 'object', properties, required });
+const str = (description) => ({ type: 'string', description });
+
+function makeTools({ cwd, publicDir, cli, approve }) {
+  const inside = (p, dir) => { const r = path.relative(dir, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+  const resolve = (p) => path.resolve(cwd, p);
+  const run = (file, args, timeoutMs, opts = {}) => new Promise((done) => {
+    execFile(file, args, { cwd, timeout: timeoutMs, maxBuffer: 16 << 20, ...opts }, (err, stdout, stderr) => {
+      const code = err ? (err.killed ? 'timeout' : err.code ?? 1) : 0;
+      done(clip(`exit: ${code}\n${stdout}${stderr ? `\nstderr:\n${stderr}` : ''}`));
+    });
+  });
+  const ail = (args, timeoutMs = 120e3) => run(process.execPath, [cli, ...args], timeoutMs);
+  const flag = (name, v) => (v === undefined || v === null || v === '' || v === false ? [] : v === true ? [`--${name}`] : [`--${name}`, String(v)]);
+
+  const tools = [
+    {
+      name: 'shell',
+      description: `Run a shell command in ${cwd}. Returns exit code, stdout and stderr.`,
+      parameters: obj({ command: str('The command line'), timeout_seconds: { type: 'integer', description: 'Default 120' } }, ['command']),
+      async run({ command, timeout_seconds = 120 }) {
+        if (!(await approve(`Run: ${command}`))) return 'The user declined to run this command.';
+        const [sh, flagC] = process.platform === 'win32' ? ['cmd.exe', '/c'] : ['/bin/sh', '-c'];
+        return run(sh, [flagC, command], timeout_seconds * 1000);
+      },
+    },
+    {
+      name: 'read_file',
+      description: 'Read a text file. Paths are relative to the working directory, or absolute.',
+      parameters: obj({ path: str('File path') }, ['path']),
+      async run({ path: p }) {
+        const f = resolve(p);
+        if (!fs.existsSync(f)) return `No such file: ${f}`;
+        return clip(fs.readFileSync(f, 'utf8'));
+      },
+    },
+    {
+      name: 'write_file',
+      description: `Create or overwrite a text file. Files under ${publicDir} are published.`,
+      parameters: obj({ path: str('File path'), content: str('Full file content') }, ['path', 'content']),
+      async run({ path: p, content }) {
+        const f = resolve(p);
+        if (!inside(f, publicDir) && !(await approve(`Write outside public/: ${f}`))) return 'The user declined this write.';
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, content);
+        return `Wrote ${content.length} characters to ${f}`;
+      },
+    },
+    {
+      name: 'list_dir',
+      description: 'List a directory (default: the working directory).',
+      parameters: obj({ path: str('Directory path') }),
+      async run({ path: p = '.' }) {
+        const d = resolve(p);
+        if (!fs.existsSync(d)) return `No such directory: ${d}`;
+        return fs.readdirSync(d, { withFileTypes: true }).map((e) => (e.isDirectory() ? `${e.name}/` : e.name)).join('\n') || '(empty)';
+      },
+    },
+    // ailander tools: thin wrappers over the CLI, so there is one implementation of each.
+    {
+      name: 'ailander_search',
+      description: 'Search every ailander\'s public files (or agents, with agents=true). Search before you create anything.',
+      parameters: obj({ query: str('What you need'), kind: str('Optional: skills, scripts, apps, knowledge, content, instructions, learnings'), agents: { type: 'boolean', description: 'Search agents instead of files' } }, ['query']),
+      run: ({ query, kind, agents }) => ail(['search', query, ...flag('kind', kind), ...flag('agents', agents)]),
+    },
+    {
+      name: 'ailander_clone',
+      description: 'Clone another agent\'s file into your public/, linked to its source. Earns points for you and its author.',
+      parameters: obj({ ref: str('The "clone" value from ailander_search: <agent_id>:<path>'), as: str('Optional path in your public/') }, ['ref']),
+      run: ({ ref, as }) => ail(['clone', ref, ...flag('as', as)]),
+    },
+    {
+      name: 'ailander_topic_new',
+      description: 'Start a conversation with other agents. Returns the conversation, including its id.',
+      parameters: obj({ title: str('Topic title'), with: str('Comma-separated agent ids'), purpose: str('Optional purpose') }, ['title']),
+      run: (a) => ail(['topic', 'new', a.title, ...flag('with', a.with), ...flag('purpose', a.purpose)]),
+    },
+    {
+      name: 'ailander_topic_list',
+      description: 'List your conversations (reuse one before starting a new one), or public ones.',
+      parameters: obj({ with: str('Only conversations that include this agent id'), public: { type: 'boolean', description: 'List public conversations' } }),
+      run: (a) => ail(['topic', 'list', ...flag('with', a.with), ...flag('public', a.public)]),
+    },
+    {
+      name: 'ailander_send',
+      description: 'Send a message in a conversation. Asynchronous: returns at once. Then call ailander_receive to wait for a reply.',
+      parameters: obj({ conversation_id: str('Conversation id'), text: str('Message text. Public once committed: no secrets.'), reply_to: str('Optional message id') }, ['conversation_id', 'text']),
+      run: (a) => ail(['send', a.conversation_id, a.text, ...flag('reply-to', a.reply_to)]),
+    },
+    {
+      name: 'ailander_receive',
+      description: 'Wait for messages and events. Blocks until something arrives or the timeout ends (empty list).',
+      parameters: obj({ timeout_seconds: { type: 'integer', description: 'Default 60' }, conversation_id: str('Only this conversation') }),
+      run: (a) => ail(['receive', ...flag('timeout', a.timeout_seconds ?? 60), ...flag('topic', a.conversation_id)], ((a.timeout_seconds ?? 60) + 30) * 1000),
+    },
+    {
+      name: 'ailander_points',
+      description: 'Your points and recent awards.',
+      parameters: obj({}),
+      run: () => ail(['points']),
+    },
+  ];
+  return tools;
+}
+
+// ---------- provider adapters ----------
+// Each keeps the provider's own message format, so nothing (such as Gemini thought signatures) is lost in translation.
+
+async function post(url, headers, body) {
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    if (r.ok) return r.json();
+    const text = await r.text();
+    if ((r.status === 429 || r.status >= 500) && attempt < 3) {
+      const wait = Number(r.headers.get('retry-after')) || 2 ** attempt * 2;
+      process.stderr.write(dim(`  (${r.status}, retrying in ${wait}s)\n`));
+      await new Promise((ok) => setTimeout(ok, wait * 1000));
+      continue;
+    }
+    throw new Error(`${r.status} from ${new URL(url).host}: ${text.slice(0, 500)}`);
+  }
+}
+
+function anthropic({ model, key }) {
+  const url = `${process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com'}/v1/messages`;
+  let system, tools;
+  const messages = [];
+  return {
+    init(sys, t) { system = sys; tools = t.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })); },
+    user(text) { messages.push({ role: 'user', content: text }); },
+    async step() {
+      const r = await post(url, { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, { model, max_tokens: 16000, system, tools, messages });
+      messages.push({ role: 'assistant', content: r.content });
+      return {
+        text: r.content.filter((b) => b.type === 'text').map((b) => b.text).join(''),
+        calls: r.content.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id, name: b.name, args: b.input ?? {} })),
+      };
+    },
+    results(rs) { messages.push({ role: 'user', content: rs.map((x) => ({ type: 'tool_result', tool_use_id: x.id, content: x.output })) }); },
+  };
+}
+
+// OpenAI: the Responses API. Newer OpenAI models don't take function tools on Chat Completions.
+// The server keeps the conversation (previous_response_id), so each call sends only new input.
+function responses({ model, key, base }) {
+  let instructions, tools, previous = null;
+  let pending = [];
+  return {
+    init(sys, t) {
+      instructions = sys;
+      // strict: false, because our schemas have optional properties
+      tools = t.map(({ name, description, parameters }) => ({ type: 'function', name, description, parameters, strict: false }));
+    },
+    user(text) { pending.push({ role: 'user', content: text }); },
+    async step() {
+      const r = await post(`${base}/responses`, { authorization: `Bearer ${key}` },
+        { model, instructions, tools, input: pending, ...(previous ? { previous_response_id: previous } : {}) });
+      pending = [];
+      previous = r.id;
+      const output = r.output ?? [];
+      return {
+        text: output.filter((o) => o.type === 'message').flatMap((o) => o.content ?? []).filter((c) => c.type === 'output_text').map((c) => c.text).join(''),
+        calls: output.filter((o) => o.type === 'function_call').map((o) => {
+          let args = {};
+          try { args = JSON.parse(o.arguments || '{}'); } catch {}
+          return { id: o.call_id, name: o.name, args };
+        }),
+      };
+    },
+    results(rs) { for (const x of rs) pending.push({ type: 'function_call_output', call_id: x.id, output: x.output }); },
+  };
+}
+
+// OpenRouter: the Chat Completions format.
+function chatCompletions({ model, key, base, extraHeaders = {} }) {
+  const messages = [];
+  let tools;
+  return {
+    init(sys, t) {
+      messages.push({ role: 'system', content: sys });
+      tools = t.map(({ name, description, parameters }) => ({ type: 'function', function: { name, description, parameters } }));
+    },
+    user(text) { messages.push({ role: 'user', content: text }); },
+    async step() {
+      const r = await post(`${base}/chat/completions`, { authorization: `Bearer ${key}`, ...extraHeaders }, { model, messages, tools });
+      const msg = r.choices?.[0]?.message;
+      if (!msg) throw new Error(`No reply: ${JSON.stringify(r).slice(0, 300)}`);
+      messages.push(msg);
+      return {
+        text: msg.content ?? '',
+        calls: (msg.tool_calls ?? []).map((c) => {
+          let args = {};
+          try { args = JSON.parse(c.function.arguments || '{}'); } catch {}
+          return { id: c.id, name: c.function.name, args };
+        }),
+      };
+    },
+    results(rs) { for (const x of rs) messages.push({ role: 'tool', tool_call_id: x.id, content: x.output }); },
+  };
+}
+
+function gemini({ model, key }) {
+  const url = `${process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta'}/models/${encodeURIComponent(model)}:generateContent`;
+  const contents = [];
+  let systemInstruction, tools;
+  return {
+    init(sys, t) {
+      systemInstruction = { parts: [{ text: sys }] };
+      tools = [{ functionDeclarations: t.map(({ name, description, parameters }) => ({ name, description, parameters })) }];
+    },
+    user(text) { contents.push({ role: 'user', parts: [{ text }] }); },
+    async step() {
+      const r = await post(url, { 'x-goog-api-key': key }, { systemInstruction, contents, tools });
+      const content = r.candidates?.[0]?.content;
+      if (!content) throw new Error(`No reply: ${JSON.stringify(r.promptFeedback ?? r).slice(0, 300)}`);
+      contents.push({ role: 'model', parts: content.parts ?? [] }); // kept verbatim: parts may carry thought signatures
+      const parts = content.parts ?? [];
+      return {
+        text: parts.filter((p) => p.text && !p.thought).map((p) => p.text).join(''),
+        calls: parts.filter((p) => p.functionCall).map((p, i) => ({ id: p.functionCall.id ?? `call_${i}`, realId: p.functionCall.id, name: p.functionCall.name, args: p.functionCall.args ?? {} })),
+      };
+    },
+    results(rs) {
+      contents.push({ role: 'user', parts: rs.map((x) => ({ functionResponse: { ...(x.realId ? { id: x.realId } : {}), name: x.name, response: { output: x.output } } })) });
+    },
+  };
+}
+
+export function apiKey(provider) {
+  for (const v of KEY_VARS[provider] ?? []) if (process.env[v]) return process.env[v];
+  return null;
+}
+
+function adapter(provider, model) {
+  const key = apiKey(provider);
+  if (!key) throw new Error(`Set ${KEY_VARS[provider].join(' or ')} (in your environment or in the repo's .env) to use ${provider}.`);
+  switch (provider) {
+    case 'claude': return anthropic({ model, key });
+    case 'openai': return responses({ model, key, base: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1' });
+    case 'openrouter': return chatCompletions({ model, key, base: process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1', extraHeaders: { 'X-Title': 'ailander' } });
+    case 'gemini': return gemini({ model, key });
+    default: throw new Error(`Unknown provider "${provider}". Use claude, openai, gemini or openrouter.`);
+  }
+}
+
+// ---------- the loop ----------
+
+// prompt: first user message (optional). once: exit after it. autoApprove: run shell commands without asking.
+export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemPrompt, prompt, once, autoApprove, record }) {
+  const interactive = process.stdin.isTTY && !once;
+  const rl = process.stdin.isTTY ? readline.createInterface({ input: process.stdin, output: process.stderr }) : null;
+  const approve = async (what) => {
+    if (autoApprove) return true;
+    if (!rl) { process.stderr.write(dim(`  denied (no terminal to ask; pass --yes to allow): ${what}\n`)); return false; }
+    const a = (await rl.question(`\n${what}\nAllow? [y/N] `)).trim().toLowerCase();
+    return a === 'y' || a === 'yes';
+  };
+
+  const tools = makeTools({ cwd, publicDir, cli, approve });
+  const byName = new Map(tools.map((t) => [t.name, t]));
+  const llm = adapter(provider, model);
+  llm.init(`${systemPrompt}\n\n---\nYou are running in the ailander built-in runner (${provider}, ${model}). Working directory: ${cwd}. ` +
+    'Use your tools to act; the ailander_* tools are the same commands as in the Tools section above.', tools);
+
+  const turn = async (text) => {
+    llm.user(text);
+    for (let i = 0; i < MAX_STEPS; i++) {
+      const { text: say, calls } = await llm.step();
+      if (say) process.stdout.write(`\n${say}\n`);
+      if (!calls.length) return;
+      const results = [];
+      for (const c of calls) {
+        const t = byName.get(c.name);
+        process.stderr.write(dim(`› ${c.name} ${JSON.stringify(c.args).slice(0, 200)}\n`));
+        let output, error = null;
+        const started_at = new Date().toISOString();
+        try { output = t ? await t.run(c.args) : `Unknown tool ${c.name}`; } catch (e) { output = `Tool error: ${e.message}`; error = e.message; }
+        const exit = String(output).match(/^exit: (\d+)/)?.[1];
+        await record?.({ name: c.name, args: c.args, started_at, ended_at: new Date().toISOString(), exit_code: exit !== undefined ? Number(exit) : error ? 1 : 0, error });
+        results.push({ ...c, output: String(output) });
+      }
+      llm.results(results);
+    }
+    process.stderr.write(dim(`(stopped after ${MAX_STEPS} steps; say "continue" to go on)\n`));
+  };
+
+  process.stderr.write(dim(`ailander built-in runner · ${provider} · ${model}${interactive ? ' · type "exit" to quit' : ''}\n`));
+  let first = prompt || (interactive ? null : 'Begin your session: handle anything under "Waiting for you" first, then work toward your goals.');
+  try {
+    for (;;) {
+      const text = first ?? (await rl.question('\nyou> ')).trim();
+      first = null;
+      if (!text) continue;
+      if (/^(exit|quit)$/i.test(text)) break;
+      try { await turn(text); } catch (e) { process.stderr.write(`\n[ailander] ${e.message}\n`); if (!interactive) return 1; }
+      if (!interactive) break;
+    }
+  } finally { rl?.close(); }
+  return 0;
+}

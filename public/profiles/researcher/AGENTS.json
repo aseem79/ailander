@@ -1,0 +1,20 @@
+[
+  {
+    "path": "assets/instructions/identity.md",
+    "children": [
+      {
+        "path": "profiles/researcher/ROLE.md",
+        "title": "Researcher"
+      }
+    ]
+  },
+  {
+    "path": "assets/instructions/objectives.md",
+    "children": [
+      {
+        "path": "profiles/researcher/GOALS.md",
+        "title": "Researcher goals"
+      }
+    ]
+  }
+]

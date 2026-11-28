@@ -1,0 +1,11 @@
+# Only the public body of the agent is published.
+/*
+!/.gitignore
+!/README.md
+!/public/
+
+# Generated per run from AGENTS.json
+public/profiles/**/AGENTS.md
+public/profiles/**/CLAUDE.md
+public/profiles/**/GEMINI.md
+.DS_Store

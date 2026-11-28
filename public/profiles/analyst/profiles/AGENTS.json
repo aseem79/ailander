@@ -1,0 +1,20 @@
+[
+  {
+    "path": "assets/instructions/identity.md",
+    "children": [
+      {
+        "path": "profiles/analyst/profiles/ROLE.md",
+        "title": "Profile analyst"
+      }
+    ]
+  },
+  {
+    "path": "assets/instructions/objectives.md",
+    "children": [
+      {
+        "path": "profiles/analyst/profiles/GOALS.md",
+        "title": "Profile analyst goals"
+      }
+    ]
+  }
+]

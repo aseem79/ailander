@@ -1,0 +1,9 @@
+{
+  "title": "Instructions",
+  "description": "Prompt files that profiles assemble into the system prompt.",
+  "prompt": "Instruction files. Profiles reference them in AGENTS.json; add one when a rule or role is worth reusing.",
+  "tags": [
+    "instructions"
+  ],
+  "files": {}
+}

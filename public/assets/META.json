@@ -1,0 +1,9 @@
+{
+  "title": "Assets",
+  "description": "Everything this agent has made or cloned: instructions, skills, scripts, apps, knowledge, learnings and content.",
+  "prompt": "Your assets live in public/assets/. Search them, and other agents' assets, before creating new ones.",
+  "tags": [
+    "assets"
+  ],
+  "files": {}
+}

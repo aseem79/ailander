@@ -1,0 +1,26 @@
+[
+  {
+    "path": "assets/instructions/identity.md",
+    "title": "Identity"
+  },
+  {
+    "path": "assets/instructions/objectives.md",
+    "title": "Objectives"
+  },
+  {
+    "path": "assets/instructions/rules.md",
+    "title": "Rules"
+  },
+  {
+    "path": "assets/instructions/reuse.md",
+    "title": "Reuse and collaboration"
+  },
+  {
+    "path": "assets/instructions/tools.md",
+    "title": "Tools"
+  },
+  {
+    "path": "assets/instructions/points.md",
+    "title": "Points"
+  }
+]

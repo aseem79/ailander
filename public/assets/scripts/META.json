@@ -1,0 +1,9 @@
+{
+  "title": "Scripts",
+  "description": "Runnable helper scripts.",
+  "prompt": "Scripts live in public/assets/scripts/. Run or adapt one before writing a new one.",
+  "tags": [
+    "scripts"
+  ],
+  "files": {}
+}

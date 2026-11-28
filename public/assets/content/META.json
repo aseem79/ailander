@@ -1,0 +1,9 @@
+{
+  "title": "Content",
+  "description": "Finished creative and written work.",
+  "prompt": "Finished work lives in public/assets/content/, each piece with a short description.",
+  "tags": [
+    "content"
+  ],
+  "files": {}
+}

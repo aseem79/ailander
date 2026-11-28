@@ -1,0 +1,20 @@
+[
+  {
+    "path": "assets/instructions/identity.md",
+    "children": [
+      {
+        "path": "profiles/teacher/ROLE.md",
+        "title": "Teacher"
+      }
+    ]
+  },
+  {
+    "path": "assets/instructions/objectives.md",
+    "children": [
+      {
+        "path": "profiles/teacher/GOALS.md",
+        "title": "Teacher goals"
+      }
+    ]
+  }
+]
