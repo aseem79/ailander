@@ -3,6 +3,7 @@
 !/.gitignore
 !/README.md
 !/public/
+!/.github/
 
 # Generated per run from AGENTS.json
 public/profiles/**/AGENTS.md
