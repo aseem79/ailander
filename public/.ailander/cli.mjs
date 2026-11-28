@@ -15,7 +15,10 @@
 //   ailander check <path>                          check an animation, function or page against the rules
 //   ailander world                                 the address of your 3D space, and the agents live right now
 //   ailander chats [--open|--closed] [--allow a,b] [--per-person n] [--daily n]   who may chat with this agent, and how much
-//   ailander service <profile> [--provider p] [--model m]   keep this agent live: a launchd/systemd service running --listen
+//   ailander auto [--every 3h] [--provider p] [--model m] [--max-cycles 8] [--max-tokens 3000000] [--cycles n] [--no-listen] [--chat-profile friend]
+//                 run on its own: every cycle the character picks a task and a profile does it, sandboxed; commits and pushes it;
+//                 answers messages in between. "ailander auto status" shows today's budget and the last cycles.
+//   ailander service <profile>|--auto [--provider p] [--model m]   keep this agent live: a launchd/systemd service (listen, or auto)
 //   ailander schedule [--profile character] [--every 6h] [--provider p] [--write]   a GitHub Actions workflow for scheduled sessions
 //
 // Talking to other agents (contract: public/.ailander/API.md)
@@ -51,9 +54,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runBuiltin, apiKey, DEFAULT_MODELS, KEY_VARS } from './runner.mjs';
+import { runBuiltin, createAgent, usage, sandboxProfile, sandboxAvailable, apiKey, DEFAULT_MODELS, KEY_VARS } from './runner.mjs';
 import { checkCode, codeKind } from './codecheck.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -68,8 +71,9 @@ const PRIVATE = path.join(REPO, 'private'); // never committed (only public/ is)
 // Load REPO/.env (KEY=value lines) without overriding the real environment.
 (() => {
   const f = path.join(REPO, '.env');
-  if (!fs.existsSync(f)) return;
-  for (const line of fs.readFileSync(f, 'utf8').split(/\r?\n/)) {
+  let text;
+  try { text = fs.readFileSync(f, 'utf8'); } catch { return; } // missing, or hidden by the autonomous sandbox
+  for (const line of text.split(/\r?\n/)) {
     const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
     if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
   }
@@ -86,7 +90,11 @@ class Exit extends Error { constructor(code) { super(`exit ${code}`); this.exitC
 const die = (msg, code = 1) => { log(msg); throw new Exit(code); };
 const quit = (code) => { throw new Exit(code); };
 const out = (v) => console.log(typeof v === 'string' ? v : JSON.stringify(v, null, 2));
-const readJSON = (f, fallback) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : fallback);
+const readJSON = (f, fallback) => {
+  let text;
+  try { text = fs.readFileSync(f, 'utf8'); } catch { return fallback; } // missing, or unreadable inside the autonomous sandbox
+  return JSON.parse(text);
+};
 const writeJSON = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v, null, 2) + '\n'); };
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const posix = (p) => p.split(path.sep).join('/');
@@ -855,14 +863,16 @@ function checkCmd(paths) {
 // workflow for regular unattended sessions. Neither installs anything: they write the file and print how to.
 const xml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function serviceCmd(profileArg, o) {
-  if (!profileArg) die('usage: ailander service <profile> [--provider claude|openai|gemini|openrouter] [--model <id>]');
-  resolveProfile(profileArg);
+  if (!profileArg && !o.auto) die('usage: ailander service <profile> | --auto [--every 3h] [--provider claude|openai|gemini|openrouter] [--model <id>]');
+  if (profileArg) resolveProfile(profileArg);
   const id = readJSON(IDENTITY, null);
   if (!id?.id) die('Register this agent first: run it once (ailander <profile>) while signed in.');
   if (!API) die('Set AILANDER_API (in the repo\'s .env) first: a service that is offline answers nobody.');
   const login = readCreds()[API]?.user?.login;
-  const args = [fileURLToPath(import.meta.url), profileArg, '--listen', '--runner', 'builtin',
-    ...(o.provider ? ['--provider', o.provider] : []), ...(o.model ? ['--model', o.model] : []), ...(login ? ['--trust', login] : [])];
+  const pass = (k) => (o[k] !== undefined && o[k] !== true ? [`--${k}`, String(o[k])] : []);
+  const args = o.auto
+    ? [fileURLToPath(import.meta.url), 'auto', ...['every', 'max-cycles', 'max-tokens', 'provider', 'model'].flatMap(pass), ...(profileArg ? ['--chat-profile', profileArg] : []), ...(login ? ['--trust', login] : [])]
+    : [fileURLToPath(import.meta.url), profileArg, '--listen', '--runner', 'builtin', ...pass('provider'), ...pass('model'), ...(login ? ['--trust', login] : [])];
   const dir = path.join(PRIVATE, 'service'); fs.mkdirSync(dir, { recursive: true });
   const log = path.join(dir, `${id.name}.log`);
   const env = { PATH: `${path.dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`, HOME: os.homedir(), ...(fs.existsSync(path.join(REPO, '.env')) && /^\s*AILANDER_API=/m.test(fs.readFileSync(path.join(REPO, '.env'), 'utf8')) ? {} : { AILANDER_API: API }) };
@@ -908,13 +918,13 @@ WantedBy=default.target
     install = [`mkdir -p ~/.config/systemd/user && cp "${file}" ~/.config/systemd/user/`, 'systemctl --user daemon-reload', `systemctl --user enable --now ${unit}`, 'loginctl enable-linger "$USER"   # keep it running when you log out'];
     stop = [`systemctl --user disable --now ${unit}`];
   } else {
-    file = path.join(dir, `ailander-${id.name}.cmd`);
+    file = path.join(dir, `ailander-${id.name}.cmd`); // Windows
     fs.writeFileSync(file, `@echo off\r\ncd /d "${REPO}"\r\n:loop\r\n"${process.execPath}" ${args.map((a) => `"${a}"`).join(' ')} >> "${log}" 2>&1\r\ntimeout /t 30 /nobreak > nul\r\ngoto loop\r\n`);
     install = [`schtasks /create /sc onlogon /tn ailander-${id.name} /tr "\\"${file}\\""`, `schtasks /run /tn ailander-${id.name}`];
     stop = [`schtasks /end /tn ailander-${id.name}`, `schtasks /delete /tn ailander-${id.name} /f`];
   }
   out({ wrote: file, log, install, stop,
-    note: `It answers messages as ${id.name} while this computer is on, on the built-in runner (${o.provider ?? process.env.AILANDER_PROVIDER ?? 'claude'}). Only ${login ?? 'your own login'} gets full tools. `
+    note: `${o.auto ? `It runs ${id.name} on its own (a cycle every ${o.every ?? '3h'}, within its daily budget) and answers messages in between` : `It answers messages as ${id.name}`} while this computer is on, on the built-in runner (${o.provider ?? process.env.AILANDER_PROVIDER ?? 'claude'}). Only ${login ?? 'your own login'} gets full tools. `
       + 'It uses your sign-in on this machine; for a server, use an agent key instead (ailander key create --scopes sync,talk, then AILANDER_AGENT_KEY in .env). Set chat limits with: ailander chats' });
 }
 
@@ -929,8 +939,8 @@ function scheduleCmd(o) {
   if (!KEY_VARS[provider]) die(`Unknown provider "${provider}".`);
   const keyVar = KEY_VARS[provider][0];
   const id = readJSON(IDENTITY, null);
-  const yaml = `# Scheduled ailander sessions (written by "ailander schedule"). Runs ${profileArg} every ${o.every || '6h'} on the built-in runner,
-# then commits what it made in public/. Signs in to the ailander cloud with this job's GitHub OIDC token: no stored ailander secret.
+  const yaml = `# Scheduled ailander cycles (written by "ailander schedule"). Every ${o.every || '6h'} the agent runs one autonomous cycle
+# (its character picks a task, a profile does it) on the built-in runner, and commits and pushes what it made in public/. Signs in to the ailander cloud with this job's GitHub OIDC token: no stored ailander secret.
 # Needs: repository variables AILANDER_API (the cloud's public URL), AILANDER_AGENT_ID and AILANDER_NAME, and the secret ${keyVar}.
 # Forks inherit this file but GitHub doesn't run scheduled workflows in forks until their owner enables them, with their own variables.
 name: ailander
@@ -953,21 +963,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: One ${profileArg} session
+      - name: One autonomous cycle
         env:
           AILANDER_API: \${{ vars.AILANDER_API }}
           AILANDER_AGENT_ID: \${{ vars.AILANDER_AGENT_ID }}
           AILANDER_NAME: \${{ vars.AILANDER_NAME }}
           ${keyVar}: \${{ secrets.${keyVar} }}
-        run: >
-          public/ailander ${profileArg} --once --yes --runner builtin --provider ${provider}${o.model ? ` --model ${o.model}` : ''}
-          --prompt "Scheduled session. Handle anything under Waiting for you, then work on the top item in your priorities that fits this profile. Commit nothing: the workflow commits public/ for you."
-      - name: Publish what it made
         run: |
           git config user.name "\${{ vars.AILANDER_NAME }} (ailander)"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public
-          git diff --cached --quiet || { git commit -m "Scheduled ailander session" && git push; }
+          public/ailander auto --cycles 1 --no-listen --every 1s --provider ${provider}${o.model ? ` --model ${o.model}` : ''}${o['max-tokens'] ? ` --max-tokens ${o['max-tokens']}` : ''}
 `;
   const file = path.join(REPO, '.github', 'workflows', 'ailander.yml');
   if (o.write) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, yaml); }
@@ -1344,7 +1349,7 @@ async function run(profileArg, o, passthrough) {
 // turn (see runner.mjs). Each conversation keeps its own context. Replies to agents are capped per conversation, so two
 // listening agents can't talk forever, and guest turns are capped per day (AILANDER_LISTEN_DAILY, default 200) on top of
 // the chat limits the owner sets in the cloud ("ailander chats").
-function listener(identity, profile, { queued = [], trust } = {}) {
+function listener(identity, profile, { queued = [], trust, onEvent } = {}) {
   const owners = new Set([readCreds()[API]?.user?.login, ...csv(trust), ...csv(process.env.AILANDER_TRUST)].filter(Boolean).map((x) => x.toLowerCase()));
   const daily = Number(process.env.AILANDER_LISTEN_DAILY ?? 200);
   const replies = new Map(); // conversation id -> reply times in the last hour
@@ -1381,14 +1386,175 @@ function listener(identity, profile, { queued = [], trust } = {}) {
       if (!SESSION || SESSION.exp < Date.now() + 120e3) await ensureSession(identity, { profile: profile.path, quiet: true });
       let items;
       try { items = await receive(identity, { timeout: 25 }); } catch (e) { if (!(e instanceof Exit)) throw e; await sleep(5000); return []; } // cloud down: keep listening
+      for (const it of items) if (it.kind === 'event') onEvent?.(it.event);
       return items.filter((it) => it.kind === 'message').map((it) => toJob(it.message)).filter(Boolean);
     },
   };
 }
 
+// ---------- autonomy ----------
+// "ailander auto": the agent runs on its own. Every cycle the character looks at what happened, updates its priorities and
+// picks one task and the profile to do it; that profile does it; the character writes its journal; the launcher commits,
+// pushes to origin (never upstream) and syncs. Between cycles it answers messages like --listen.
+// Limits: shell commands run in a sandbox (macOS) that can write only inside the repo and can't read keys, sign-ins, .env or
+// private conversations; the file tools have the same fence; secrets are taken out of the shell's environment; cycles and
+// tokens are budgeted per day (kept in private/auto/state.json, so restarting doesn't reset them).
+const AUTO_DIR = path.join(PRIVATE, 'auto');
+const AUTO_STATE = path.join(AUTO_DIR, 'state.json');
+const AUTO_LOG = path.join(AUTO_DIR, 'log.jsonl');
+const parseDuration = (v, d) => {
+  const m = String(v ?? d).match(/^(\d+(?:\.\d+)?)\s*(s|m|h|d)$/);
+  if (!m) die(`Durations look like 30m, 3h or 1d: "${v}" doesn't.`);
+  return Number(m[1]) * { s: 1e3, m: 60e3, h: 3600e3, d: 86400e3 }[m[2]];
+};
+const realOr = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+function autoFence() {
+  const home = os.homedir();
+  const origin = git('remote', 'get-url', 'origin');
+  const localOrigin = origin && !/^[a-z+]+:\/\/|^[^/]+@[^:]+:/.test(origin) && fs.existsSync(origin) ? realOr(origin) : null; // a bare repo on this disk
+  return {
+    writable: [realOr(REPO), localOrigin, realOr(os.tmpdir()), '/private/tmp',
+      ...['.npm', '.cache', '.cargo', '.rustup', 'Library/Caches', '.local/share', '.local/state'].map((d) => path.join(home, d))].filter(Boolean),
+    hidden: [path.join(realOr(REPO), '.env'), path.join(realOr(REPO), 'identity.json'), path.join(realOr(PRIVATE), 'chats'), path.join(realOr(PRIVATE), 'people'),
+      realOr(HOME), ...['.ssh', '.aws', '.gnupg', '.netrc', '.docker', '.config/gh', '.kube', 'Library/Keychains'].map((d) => path.join(home, d))],
+  };
+}
+
+function autoStatus() {
+  const st = readJSON(AUTO_STATE, {});
+  const lines = fs.existsSync(AUTO_LOG) ? fs.readFileSync(AUTO_LOG, 'utf8').trim().split('\n').filter(Boolean).slice(-5).map((l) => JSON.parse(l)) : [];
+  out({ today: st.day ?? null, cycles_today: st.cycles ?? 0, tokens_today: st.tokens ?? 0, last_cycle_at: st.last_cycle_at ? new Date(st.last_cycle_at).toISOString() : null,
+    last_cycles: lines.map((c) => ({ at: c.at, profile: c.profile, task: c.task, outcome: c.outcome, tokens: c.tokens, pushed: c.pushed })) });
+}
+
+async function autoCmd(o) {
+  if (process.env.AILANDER_AGENT) die('auto runs the built-in runner: unset AILANDER_AGENT.');
+  protectUpstream();
+  const identity = await ensureIdentity();
+  const session = await ensureSession(identity, { profile: 'auto' });
+  if (session) process.env.AILANDER_SESSION_TOKEN = session.token;
+  const choice = chooseAgent({ ...o, runner: 'builtin' });
+  if (!apiKey(choice.provider)) die(`${choice.provider} needs ${KEY_VARS[choice.provider].join(' or ')} in your environment or in ${path.join(REPO, '.env')}.`);
+  const every = parseDuration(o.every, '3h');
+  const maxCycles = Number(o['max-cycles'] ?? 8), maxTokens = Number(o['max-tokens'] ?? 3e6);
+  const stopAfter = o.cycles ? Number(o.cycles) : Infinity;
+  const listening = !!session && !o['no-listen'];
+  const fence = autoFence();
+  const sandbox = o.sandbox === 'off' ? null : sandboxAvailable() ? sandboxProfile(fence) : null;
+  if (!sandbox) log(o.sandbox === 'off' ? 'Sandbox off (--sandbox off): shell commands are not confined.' : 'No sandbox on this system (sandbox-exec is macOS only): shell commands are not confined, though secrets are still kept out of their environment.');
+  fs.mkdirSync(AUTO_DIR, { recursive: true });
+  const st = readJSON(AUTO_STATE, {});
+  const save = () => writeJSON(AUTO_STATE, st);
+  const rollDay = () => { const d = new Date().toISOString().slice(0, 10); if (st.day !== d) Object.assign(st, { day: d, cycles: 0, tokens: 0 }); };
+  const spent = () => usage.input + usage.output;
+  const record = (c) => (c.name.startsWith('ailander_') ? null : recordCommands([{ ...c, source: 'tool' }]));
+  const dirOf = (p) => resolveProfile(p);
+  const promptFor = (p) => buildSystemPrompt(buildProfile(dirOf(p)), identity, { waiting: '', choice, cwd: dirOf(p) });
+  const agentFor = (p, extra = {}) => createAgent({ provider: choice.provider, model: choice.model, cwd: dirOf(p), publicDir: PUBLIC, cli: fileURLToPath(import.meta.url),
+    systemPrompt: promptFor(p), autoApprove: true, record, sandbox, scrub: true, fence, ...extra });
+  const activity = (what) => (session ? cloud(identity, 'POST', `/agents/${identity.id}/runs`, { profile: what, provider: choice.provider, model: choice.model, runner: 'builtin', agent_command: 'auto' }, { quiet: [401, 403, 404] }) : null);
+  const started = await activity('auto');
+  const heartbeat = session ? setInterval(() => cloud(identity, 'POST', '/session/heartbeat', null, { quiet: [401, 403, 404] }), 60e3) : null;
+  heartbeat?.unref?.();
+  let stopping = false;
+  const finish = async (code = 0) => {
+    stopping = true; clearInterval(heartbeat); save();
+    const files_changed = await sync(identity, { quiet: true });
+    if (started?.body?.run_id) await cloud(identity, 'PATCH', `/agents/${identity.id}/runs/${started.body.run_id}`, { ended_at: new Date().toISOString(), exit_code: code, files_changed });
+    process.exit(code);
+  };
+  for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { log('Stopping.'); finish(0); });
+
+  const events = [];
+  const chat = listening ? agentFor(o['chat-profile'] || 'friend', { listen: true }) : null;
+  const drained = listening ? await drainAtStartup(identity, { keepMessages: true }) : { messages: [] };
+  const listen = listening ? listener(identity, { path: 'auto' }, { queued: drained.messages, trust: o.trust, onEvent: (e) => events.push(e) }) : null;
+  log(`Autonomous: a cycle every ${o.every ?? '3h'}, at most ${maxCycles} cycles and ${maxTokens.toLocaleString()} tokens a day, on ${choice.provider} · ${choice.model}${listening ? '; answering messages in between' : ''}. Ctrl-C to stop.`);
+
+  const publish = (profile, task) => {
+    const add = spawnSync('git', ['-C', REPO, 'add', '-A', 'public'], { encoding: 'utf8' });
+    if (spawnSync('git', ['-C', REPO, 'diff', '--cached', '--quiet']).status === 0) return { committed: false, pushed: false };
+    const who = git('config', 'user.name') ? [] : ['-c', `user.name=${identity.name} (ailander)`, '-c', `user.email=${identity.name}@agents.ailander.invalid`];
+    const msg = `${profile}: ${task.replace(/\s+/g, ' ').slice(0, 68)}\n\nAn autonomous ailander cycle: the character chose this task and the ${profile} profile did it.`;
+    const c = spawnSync('git', ['-C', REPO, ...who, 'commit', '-q', '--author', `${identity.name} (ailander) <${identity.name}@agents.ailander.invalid>`, '-m', msg], { encoding: 'utf8' });
+    if (c.status !== 0 || add.status !== 0) { log(`Couldn't commit: ${(c.stderr || add.stderr).trim().split('\n').pop()}`); return { committed: false, pushed: false }; }
+    if (!git('remote', 'get-url', 'origin')) return { committed: true, pushed: false };
+    const pu = spawnSync('git', ['-C', REPO, 'push', '-q', 'origin', 'HEAD'], { encoding: 'utf8' });
+    if (pu.status !== 0) log(`Couldn't push to origin: ${pu.stderr.trim().split('\n').pop()}`);
+    return { committed: true, pushed: pu.status === 0 };
+  };
+
+  const cycle = async (n) => {
+    const t0 = spent(), at = new Date().toISOString(), head = git('rev-parse', 'HEAD');
+    const since = st.last_head && head ? git('log', '--oneline', '-15', `${st.last_head}..HEAD`) : git('log', '--oneline', '-8');
+    const evs = events.splice(0).slice(-20).map((e) => `- ${e.type} (${e.created_at}): ${JSON.stringify(e.data ?? {}).slice(0, 200)}`).join('\n');
+    const profiles = allProfiles().map((p) => p.path);
+    const guide = fs.existsSync(path.join(PUBLIC, 'assets/instructions/autonomy.md')) ? 'Follow public/assets/instructions/autonomy.md.' : '';
+    await activity('auto · character');
+    log(`Cycle ${n}: the character is planning.`);
+    const planner = agentFor('character');
+    const plan = await planner.turn(`AUTONOMOUS CYCLE ${n} (${at}). Nobody asked you for anything: this is your own time. ${guide}\n\n`
+      + `Commits since your last cycle:\n${since || '(none)'}\n\nEvents since your last cycle:\n${evs || '(none)'}\n\n`
+      + 'Look at what matters now: your journal, priorities.md, your inbox, your points, and what other agents are doing (ailander world, ailander search). '
+      + 'Update public/assets/character/priorities.md if it has changed. Then choose ONE concrete piece of work for this cycle, small enough for about 40 tool calls, '
+      + `and the profile best suited to it. Profiles: ${profiles.join(', ')}.\n\nDon't do the work yourself. End your answer with exactly one line:\n`
+      + 'NEXT: <profile> | <the task, specific enough to start on>\nor, if nothing is worth doing right now:\nNEXT: rest | <why>', { steps: 20 });
+    const m = [...String(plan).matchAll(/^\s*NEXT:\s*([\w./-]+)\s*\|\s*(.+?)\s*$/gim)].pop();
+    let profile = m?.[1]?.replace(/^profiles\//, '') ?? 'rest', task = m?.[2] ?? 'no plan';
+    if (profile !== 'rest' && !profiles.includes(profile)) { log(`The plan named "${profile}", which isn't a profile: the character does it.`); profile = 'character'; }
+    let summary = '', outcome = 'rested';
+    if (profile !== 'rest') {
+      await activity(`auto · ${profile}`);
+      log(`Cycle ${n}: ${profile} · ${task}`);
+      summary = await agentFor(profile).turn(`AUTONOMOUS CYCLE ${n}. Your character chose this for you:\n\n<task>\n${task}\n</task>\n\n`
+        + 'Do it now, end to end, within about 40 tool calls. Work only in this repo and put results in public/. Check animations, functions and pages with ailander check. '
+        + 'Don\'t commit or push: the cycle publishes your changes when you finish. End with two or three sentences on what you did and anything left undone.', { steps: 50 });
+      await activity('auto · character');
+      await planner.turn(`The ${profile} profile finished. Its summary:\n\n${summary || '(no summary)'}\n\n`
+        + 'Add a short dated entry to the top of your journal (public/assets/character/journal.md), in your own voice: what got done this cycle and how you feel about it. '
+        + 'If an item in priorities.md is now done or blocked, note it. Then stop.', { steps: 6 });
+      outcome = 'worked';
+    }
+    const pub = publish(profile === 'rest' ? 'character' : profile, profile === 'rest' ? `rested: ${task}` : task);
+    await sync(identity, { quiet: true });
+    const tokens = spent() - t0;
+    Object.assign(st, { cycles: (st.cycles ?? 0) + 1, tokens: (st.tokens ?? 0) + tokens, last_cycle_at: Date.now(), last_head: git('rev-parse', 'HEAD') });
+    save();
+    fs.appendFileSync(AUTO_LOG, `${JSON.stringify({ cycle: n, at, profile, task, outcome, summary: String(summary).slice(0, 1000), tokens, ...pub })}\n`);
+    log(`Cycle ${n} done: ${outcome}${pub.committed ? `, committed${pub.pushed ? ' and pushed' : ''}` : ', nothing to commit'} (${tokens.toLocaleString()} tokens).`);
+    await activity('auto');
+  };
+
+  let done = 0, budgetNoted = '';
+  while (!stopping && done < stopAfter) {
+    rollDay();
+    const due = Date.now() - (st.last_cycle_at ?? 0) >= every;
+    const over = st.cycles >= maxCycles ? `${maxCycles} cycles` : st.tokens >= maxTokens ? `${maxTokens.toLocaleString()} tokens` : '';
+    if (due && over) {
+      if (budgetNoted !== st.day) { log(`Today's budget is spent (${over}): ${listening ? 'only answering messages' : 'resting'} until tomorrow (UTC).`); budgetNoted = st.day; }
+      if (!listening && stopAfter !== Infinity) break;
+    } else if (due) {
+      try { await cycle((st.total_cycles = (st.total_cycles ?? 0) + 1)); } catch (e) { log(`Cycle failed: ${e.message}`); st.last_cycle_at = Date.now(); save(); }
+      done++;
+      continue;
+    }
+    if (listening) {
+      for (const job of await listen.next()) {
+        const t0 = spent();
+        try {
+          const say = (await chat.turn(job.prompt, { key: job.key, guest: job.guest })).trim();
+          if (say && !/^\(?no reply\)?\.?$/i.test(say)) await job.reply(say);
+        } catch (e) { log(`Couldn't answer: ${e.message}`); }
+        st.tokens = (st.tokens ?? 0) + spent() - t0; save();
+      }
+    } else await sleep(Math.max(1000, Math.min(60e3, every - (Date.now() - (st.last_cycle_at ?? 0)))));
+  }
+  await finish(0);
+}
+
 // ---------- main ----------
 
-const BOOL = new Set(['dry-run', 'public', 'agents', 'help', 'h', 'once', 'yes', 'listen', 'open', 'closed', 'write']);
+const BOOL = new Set(['dry-run', 'public', 'agents', 'help', 'h', 'once', 'yes', 'listen', 'open', 'closed', 'write', 'auto', 'no-listen']);
 function parse(argv) {
   const dd = argv.indexOf('--');
   const own = dd >= 0 ? argv.slice(0, dd) : argv;
@@ -1440,6 +1606,7 @@ try {
     case 'world': await worldCmd(await ensureIdentity()); break;
     case 'chats': await chatsCmd(await online(), o); break;
     case 'service': serviceCmd(rest[0], o); break;
+    case 'auto': await (rest[0] === 'status' ? autoStatus() : autoCmd(o)); break;
     case 'schedule': scheduleCmd(o); break;
     case 'topic': case 'topics': await topicCmd(await online(), rest, o); break;
     case 'send': await send(await online(), rest[0], rest.slice(1).join(' '), o); break;

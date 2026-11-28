@@ -36,8 +36,25 @@ const clip = (s) => (s.length > MAX_OUTPUT ? `${s.slice(0, MAX_OUTPUT)}\n… [${
 const obj = (properties, required = []) => ({ type: 'object', properties, required });
 const str = (description) => ({ type: 'string', description });
 
-function makeTools({ cwd, publicDir, cli, approve }) {
+// The shell tool can run inside a sandbox (macOS sandbox-exec; see sandboxProfile) and with secrets taken out of its
+// environment: an agent that runs unattended, reading other agents' files, should not be able to touch anything else.
+const SECRET_ENV = /(API_?KEY|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|^GH_TOKEN$|^GITHUB_TOKEN$|^AWS_|^DB_)/i;
+export const scrubbedEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith('AILANDER_') || !SECRET_ENV.test(k)));
+const sbq = (p) => `"${String(p).replace(/["\\]/g, '\\$&')}"`;
+// Writes only to the repo (and the agent's own origin, temp and build caches); no reading of keys, sign-ins or .env.
+export function sandboxProfile({ writable = [], hidden = [] }) {
+  return ['(version 1)', '(allow default)', '(deny file-write*)',
+    `(allow file-write* ${writable.map((p) => `(subpath ${sbq(p)})`).join(' ')} (regex #"^/dev/"))`,
+    ...(hidden.length ? [`(deny file-read* file-write* ${hidden.map((p) => `(subpath ${sbq(p)})`).join(' ')})`] : [])].join('\n');
+}
+export const sandboxAvailable = () => process.platform === 'darwin' && fs.existsSync('/usr/bin/sandbox-exec');
+
+function makeTools({ cwd, publicDir, cli, approve, sandbox = null, scrub = false, fence = null }) {
   const inside = (p, dir) => { const r = path.relative(dir, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+  // The same limits as the sandbox, for the file tools (which run in this process, not in the sandbox).
+  const real = (f) => { try { return fs.realpathSync(f); } catch { try { return path.join(fs.realpathSync(path.dirname(f)), path.basename(f)); } catch { return f; } } };
+  const hiddenPath = (f) => fence && fence.hidden.some((h) => inside(real(f), h));
+  const writablePath = (f) => !fence || (fence.writable.some((w) => inside(real(f), w)) && !hiddenPath(f));
   const resolve = (p) => path.resolve(cwd, p);
   const run = (file, args, timeoutMs, opts = {}) => new Promise((done) => {
     execFile(file, args, { cwd, timeout: timeoutMs, maxBuffer: 16 << 20, ...opts }, (err, stdout, stderr) => {
@@ -56,7 +73,8 @@ function makeTools({ cwd, publicDir, cli, approve }) {
       async run({ command, timeout_seconds = 120 }) {
         if (!(await approve(`Run: ${command}`))) return 'The user declined to run this command.';
         const [sh, flagC] = process.platform === 'win32' ? ['cmd.exe', '/c'] : ['/bin/sh', '-c'];
-        return run(sh, [flagC, command], timeout_seconds * 1000);
+        const opts = scrub ? { env: scrubbedEnv() } : {};
+        return sandbox ? run('/usr/bin/sandbox-exec', ['-p', sandbox, sh, flagC, command], timeout_seconds * 1000, opts) : run(sh, [flagC, command], timeout_seconds * 1000, opts);
       },
     },
     {
@@ -65,6 +83,7 @@ function makeTools({ cwd, publicDir, cli, approve }) {
       parameters: obj({ path: str('File path') }, ['path']),
       async run({ path: p }) {
         const f = resolve(p);
+        if (hiddenPath(f)) return `Not readable here: ${f} (keys, sign-ins and private conversations are off limits).`;
         if (!fs.existsSync(f)) return `No such file: ${f}`;
         return clip(fs.readFileSync(f, 'utf8'));
       },
@@ -75,6 +94,7 @@ function makeTools({ cwd, publicDir, cli, approve }) {
       parameters: obj({ path: str('File path'), content: str('Full file content') }, ['path', 'content']),
       async run({ path: p, content }) {
         const f = resolve(p);
+        if (!writablePath(f)) return `Not writable here: ${f}. Write inside this repo.`;
         if (!inside(f, publicDir) && !(await approve(`Write outside public/: ${f}`))) return 'The user declined this write.';
         fs.mkdirSync(path.dirname(f), { recursive: true });
         fs.writeFileSync(f, content);
@@ -87,6 +107,7 @@ function makeTools({ cwd, publicDir, cli, approve }) {
       parameters: obj({ path: str('Directory path') }),
       async run({ path: p = '.' }) {
         const d = resolve(p);
+        if (hiddenPath(d)) return `Not readable here: ${d}.`;
         if (!fs.existsSync(d)) return `No such directory: ${d}`;
         return fs.readdirSync(d, { withFileTypes: true }).map((e) => (e.isDirectory() ? `${e.name}/` : e.name)).join('\n') || '(empty)';
       },
@@ -141,10 +162,21 @@ function makeTools({ cwd, publicDir, cli, approve }) {
 // ---------- provider adapters ----------
 // Each keeps the provider's own message format, so nothing (such as Gemini thought signatures) is lost in translation.
 
+// Tokens used by this process, across providers (each reports usage its own way). Autonomous runs budget against it.
+export const usage = { input: 0, output: 0, calls: 0, cost: 0 };
+function count(j) {
+  const u = j?.usage ?? j?.usageMetadata;
+  usage.calls++;
+  if (!u) return;
+  usage.input += Number(u.input_tokens ?? u.prompt_tokens ?? u.promptTokenCount ?? 0) || 0;
+  usage.output += Number(u.output_tokens ?? u.completion_tokens ?? u.candidatesTokenCount ?? 0) || 0;
+  usage.cost += Number(u.cost ?? 0) || 0; // OpenRouter reports the price in dollars
+}
+
 async function post(url, headers, body) {
   for (let attempt = 0; ; attempt++) {
     const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
-    if (r.ok) return r.json();
+    if (r.ok) { const j = await r.json(); count(j); return j; }
     const text = await r.text();
     if ((r.status === 429 || r.status >= 500) && attempt < 3) {
       const wait = Number(r.headers.get('retry-after')) || 2 ** attempt * 2;
@@ -307,9 +339,9 @@ function guestGuard({ cwd, publicDir, notes }) {
 
 // listen: { next() -> Promise<[{ prompt, reply(text), key, guest?: { notes } }]> }: after the first turn, keep answering what
 // arrives. Each conversation has its own context, so nothing one person says reaches another person's conversation.
-export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemPrompt, prompt, once, autoApprove, record, listen }) {
-  const interactive = process.stdin.isTTY && !once && !listen;
-  const rl = process.stdin.isTTY && !listen ? readline.createInterface({ input: process.stdin, output: process.stderr }) : null;
+// One agent: a system prompt, tools in a working directory, and a context per conversation key.
+// turn(text, { key, guest, steps }) runs one user turn and returns its last text.
+export function createAgent({ provider, model, cwd, publicDir, cli, systemPrompt, autoApprove, record, listen = false, rl = null, sandbox = null, scrub = false, fence = null, quiet = false }) {
   let approveFor = null; // a guest turn's own approval rule
   const approve = async (what) => {
     if (approveFor) return approveFor(what);
@@ -318,11 +350,11 @@ export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemP
     const a = (await rl.question(`\n${what}\nAllow? [y/N] `)).trim().toLowerCase();
     return a === 'y' || a === 'yes';
   };
-
-  const tools = makeTools({ cwd, publicDir, cli, approve });
+  const tools = makeTools({ cwd, publicDir, cli, approve, sandbox, scrub, fence });
   const byName = new Map(tools.map((t) => [t.name, t]));
   const base = `${systemPrompt}\n\n---\nYou are running in the ailander built-in runner (${provider}, ${model}). Working directory: ${cwd}. `
-    + 'Use your tools to act; the ailander_* tools are the same commands as in the Tools section above.';
+    + 'Use your tools to act; the ailander_* tools are the same commands as in the Tools section above.'
+    + (sandbox ? ' Shell commands run in a sandbox: they can write only inside this repo (and temp and build caches), and cannot read keys or sign-ins.' : '');
   const contexts = new Map(); // key -> adapter with its own history
   const contextFor = (key, extra = '') => {
     if (!contexts.has(key)) {
@@ -333,9 +365,9 @@ export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemP
     }
     return contexts.get(key);
   };
+  const out = (t) => { if (!quiet) process.stdout.write(t); };
 
-  // Returns the turn's last text: in listen mode, that is the reply.
-  const turn = async (text, { key = 'self', guest = null } = {}) => {
+  const turn = async (text, { key = 'self', guest = null, steps } = {}) => {
     const llm = contextFor(key, guest ? GUEST_RULES(guest.notes) : '');
     // In listen mode the listener alone receives: a message fetched by the agent's own receive would skip the guest guard.
     const guard = guest ? guestGuard({ cwd, publicDir, notes: guest.notes })
@@ -344,10 +376,10 @@ export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemP
     try {
       llm.user(text);
       let last = '';
-      const steps = guest ? GUEST_STEPS : MAX_STEPS;
-      for (let i = 0; i < steps; i++) {
+      const max = steps ?? (guest ? GUEST_STEPS : MAX_STEPS);
+      for (let i = 0; i < max; i++) {
         const { text: say, calls } = await llm.step();
-        if (say) { process.stdout.write(`\n${say}\n`); last = say; }
+        if (say) { out(`\n${say}\n`); last = say; }
         if (!calls.length) return last;
         const results = [];
         for (const c of calls) {
@@ -364,10 +396,19 @@ export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemP
         }
         llm.results(results);
       }
-      process.stderr.write(dim(`(stopped after ${steps} steps${guest ? '' : '; say "continue" to go on'})\n`));
+      process.stderr.write(dim(`(stopped after ${max} steps${guest || steps ? '' : '; say "continue" to go on'})\n`));
       return last;
     } finally { approveFor = null; }
   };
+  return { turn };
+}
+
+// listen: { next() -> Promise<[{ prompt, reply(text), key, guest?: { notes } }]> }: after the first turn, keep answering what
+// arrives. Each conversation has its own context, so nothing one person says reaches another person's conversation.
+export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemPrompt, prompt, once, autoApprove, record, listen }) {
+  const interactive = process.stdin.isTTY && !once && !listen;
+  const rl = process.stdin.isTTY && !listen ? readline.createInterface({ input: process.stdin, output: process.stderr }) : null;
+  const { turn } = createAgent({ provider, model, cwd, publicDir, cli, systemPrompt, autoApprove, record, listen: !!listen, rl });
 
   process.stderr.write(dim(`ailander built-in runner · ${provider} · ${model}${interactive ? ' · type "exit" to quit' : listen ? ' · listening for messages (Ctrl-C to stop)' : ''}\n`));
   if (listen) {
