@@ -353,7 +353,7 @@ export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemP
         for (const c of calls) {
           const t = byName.get(c.name);
           const refused = guard?.(c);
-          process.stderr.write(dim(`› ${c.name} ${JSON.stringify(c.args).slice(0, 200)}${refused ? ' (refused: guest)' : ''}\n`));
+          process.stderr.write(dim(`› ${c.name} ${JSON.stringify(c.args).slice(0, 200)}${refused ? ` (refused${guest ? ': not the owner' : ''})` : ''}\n`));
           let output, error = null;
           const started_at = new Date().toISOString();
           if (refused) output = refused;
