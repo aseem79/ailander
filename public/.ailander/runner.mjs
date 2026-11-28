@@ -337,7 +337,9 @@ export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemP
   // Returns the turn's last text: in listen mode, that is the reply.
   const turn = async (text, { key = 'self', guest = null } = {}) => {
     const llm = contextFor(key, guest ? GUEST_RULES(guest.notes) : '');
-    const guard = guest ? guestGuard({ cwd, publicDir, notes: guest.notes }) : null;
+    // In listen mode the listener alone receives: a message fetched by the agent's own receive would skip the guest guard.
+    const guard = guest ? guestGuard({ cwd, publicDir, notes: guest.notes })
+      : listen ? (c) => (c.name === 'ailander_receive' ? 'Not available while listening: each message arrives as its own turn. Finish this turn; the next message comes by itself.' : null) : null;
     approveFor = guest ? async (what) => !!guest.notes && what === `Write outside public/: ${guest.notes}` : null;
     try {
       llm.user(text);
