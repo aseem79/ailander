@@ -858,7 +858,8 @@ function saveItem(item) {
     return file;
   }
   const e = item.event;
-  const file = path.join(INBOX, '_events', `${String(e.seq).padStart(6, '0')}_${safe(e.type)}.json`);
+  const privateEvent = e.type === 'chat_started' || isChat(e.data?.conversation); // names a person: never in public/
+  const file = path.join(privateEvent ? path.join(PRIVATE, 'chats') : INBOX, '_events', `${String(e.seq).padStart(6, '0')}_${safe(e.type)}.json`);
   writeJSON(file, { ...e, received_at });
   if (['conversation_invite', 'chat_started'].includes(e.type) && e.data?.conversation) saveConversation(e.data.conversation);
   return file;
