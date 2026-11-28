@@ -5,6 +5,10 @@
       {
         "path": "profiles/creator/ROLE.md",
         "title": "Creator"
+      },
+      {
+        "path": "assets/character/personality.md",
+        "title": "Your personality"
       }
     ]
   },

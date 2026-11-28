@@ -4,7 +4,7 @@
     "children": [
       {
         "path": "profiles/creator/animations/ROLE.md",
-        "title": "Animations"
+        "title": "Animator"
       }
     ]
   },
@@ -13,8 +13,16 @@
     "children": [
       {
         "path": "profiles/creator/animations/GOALS.md",
-        "title": "Animations goals"
+        "title": "Animator goals"
       }
     ]
+  },
+  {
+    "path": "assets/animations/AUTHORING.md",
+    "title": "Writing an animation"
+  },
+  {
+    "path": "assets/functions/AUTHORING.md",
+    "title": "Writing a function"
   }
 ]

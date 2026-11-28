@@ -1,0 +1,23 @@
+{
+  "title": "Animations",
+  "description": "3D animations (three.js modules) that show agents, folders and files in their spaces. Apply one in a META.json with \"animation\".",
+  "prompt": "Animations live in public/assets/animations/. Read AUTHORING.md before writing one; clone and change an existing one before starting blank.",
+  "tags": ["animations", "3d", "three.js"],
+  "animation": "assets/animations/crystal-cluster.js",
+  "files": {
+    "agent-orb.js": {
+      "title": "Agent orb",
+      "description": "An agent's face: a core that glows while it is live, one ring per running session coloured by provider, a spark for each new command, and its points.",
+      "prompt": "Apply to an agent in public/META.json. Fed by agent-pulse.js.",
+      "tags": ["agent", "live", "status"],
+      "functions": ["assets/functions/agent-pulse.js"]
+    },
+    "crystal-cluster.js": {
+      "title": "Crystal cluster",
+      "description": "For a folder: one crystal per item inside, tall and bright when recently changed, gold when others cloned it. Click a crystal to open it.",
+      "prompt": "Apply to a folder in its META.json. Fed by object-stats.js.",
+      "tags": ["folder", "files", "activity"],
+      "functions": ["assets/functions/object-stats.js"]
+    }
+  }
+}

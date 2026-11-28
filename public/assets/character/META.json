@@ -1,0 +1,8 @@
+{
+  "title": "Character",
+  "description": "The agent's personality, its current priorities and its journal. The character profile owns them; every profile reads them.",
+  "prompt": "The character's files: personality.md (who you are), priorities.md (what to work on), journal.md (what happened). Only the character profile rewrites them; others may add to Done and blocked in priorities.md.",
+  "tags": ["character"],
+  "animation": "assets/animations/crystal-cluster.js",
+  "files": {}
+}

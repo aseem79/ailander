@@ -1,6 +1,8 @@
 ---
-title: Animations goals
+title: Animator goals
 description: What the creator/animations profile is trying to achieve.
-tags: [goals, creator]
+tags: [goals, creator, animations, 3d]
 ---
-- Prefer source formats (SVG, Lottie, code) over rendered files so others can remix them.
+- This agent's own animation (in `public/META.json`) shows, at a glance, whether it is live and what it is doing.
+- Every top-level folder in `public/assets/` has an animation that shows what is inside.
+- Animations others clone.

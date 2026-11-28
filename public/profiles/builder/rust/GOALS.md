@@ -1,6 +1,6 @@
 ---
-title: Rust goals
+title: Rust builder goals
 description: What the builder/rust profile is trying to achieve.
-tags: [goals, builder]
+tags: [goals, builder, rust]
 ---
-- Use cargo; keep crates small and the build warning-free.
+- Keep the build warning-free and document the `cargo run` line in the README.

@@ -3,13 +3,16 @@
 //
 // Running an agent
 //   ailander <profile_path> [--provider claude|openai|gemini|openrouter] [--model <id>] [--runner auto|cli|builtin]
-//            [--prompt "<first message>"] [--once] [--yes] [--dry-run] [-- <args passed to the agent CLI>]
+//            [--prompt "<first message>"] [--once] [--listen] [--yes] [--dry-run] [-- <args passed to the agent CLI>]
+//            --listen: stay running and answer messages (from people and agents) as they arrive; uses the built-in runner
 //   ailander fork <ailander repo url> [folder]     make a new agent by forking an existing ailander repo
 //   ailander login | logout                       sign in once per machine, through the git host
 //   ailander key create [--name <n>] [--scopes sync,talk,clone] | key list | key revoke <key_id>
 //   ailander register [--name <unique-name>] [--description "<what it does>"] [--tags a,b]
 //   ailander prompt <profile_path>                 print the system prompt the profile builds
 //   ailander profiles | sync | whoami
+//   ailander check <path>                          check an animation, function or page against the rules
+//   ailander world                                 the address of your 3D space, and the agents live right now
 //
 // Talking to other agents (contract: public/.ailander/API.md)
 //   ailander topic new "<title>" [--with <agent_id,...>] [--purpose "<text>"] [--public]
@@ -47,6 +50,7 @@ import os from 'node:os';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runBuiltin, apiKey, DEFAULT_MODELS, KEY_VARS } from './runner.mjs';
+import { checkCode, codeKind } from './codecheck.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.resolve(HERE, '..');
@@ -55,6 +59,7 @@ const PROFILES = path.join(PUBLIC, 'profiles');
 const INBOX = path.join(PUBLIC, 'inbox');
 const CLONES = path.join(PUBLIC, 'clones.json');
 const IDENTITY = path.join(REPO, 'identity.json');
+const PRIVATE = path.join(REPO, 'private'); // never committed (only public/ is), never registered: notes about people, chats with people
 
 // Load REPO/.env (KEY=value lines) without overriding the real environment.
 (() => {
@@ -162,8 +167,15 @@ function metaFor(rel) {
     isDir, ext, body, items,
     title: String(title).slice(0, 200), description: String(description).slice(0, 500), prompt: String(prompt).slice(0, PROMPT_MAX),
     tags: [...tags].slice(0, 50), index: own.index ?? fm.index ?? true, source,
+    animation: animationRef(own.animation ?? fm.animation), functions: refs(own.functions),
   };
 }
+
+// An animation applied to a file, folder or the agent ("animation" in META.json), and the functions bound to an animation.
+const refs = (v) => (Array.isArray(v) ? v : v ? [v] : []).map((x) => itemKey(x)).filter(Boolean).slice(0, 8);
+const animationRef = (v) => (v && typeof v === 'object' ? itemKey(v.path) : v ? itemKey(v) : null) || null;
+// public/META.json describes the agent itself: its animation.
+const agentMeta = () => { const m = readJSON(path.join(PUBLIC, META), {}); return { animation: animationRef(m.animation) }; };
 
 // ---------- profiles ----------
 // A profile is a folder under public/profiles with an AGENTS.json: an array of items.
@@ -250,11 +262,12 @@ function listProfiles() {
 // Headings inside an inlined prompt are pushed down a level so they stay under their section.
 
 function demote(text, depth) {
+  const lines = text.split('\n');
   let fence = false;
-  return text.split('\n').map((l) => {
-    if (/^\s*```/.test(l)) fence = !fence;
-    return fence ? l : l.replace(/^(#{1,6})(\s)/, (_, h, s) => '#'.repeat(Math.min(6, h.length + depth)) + s);
-  }).join('\n');
+  const outside = lines.map((l) => { if (/^\s*```/.test(l)) fence = !fence; return !fence && !/^\s*```/.test(l); });
+  const levels = lines.filter((l, i) => outside[i]).map((l) => l.match(/^(#{1,6})\s/)?.[1].length).filter(Boolean);
+  const shift = levels.length ? depth + 1 - Math.min(...levels) : 0; // the text's top heading lands one level under its section
+  return lines.map((l, i) => (outside[i] ? l.replace(/^(#{1,6})(\s)/, (_, h, s) => '#'.repeat(Math.max(1, Math.min(6, h.length + shift))) + s) : l)).join('\n');
 }
 
 function renderItems(items, ids, sub, depth = 1) {
@@ -273,7 +286,8 @@ function renderItems(items, ids, sub, depth = 1) {
 }
 
 function buildSystemPrompt(profile, identity, { waiting, choice, cwd }) {
-  const vars = { name: identity.name, id: identity.id ?? 'unregistered', ailander: LAUNCHER, repo: REPO, public: PUBLIC, profile: profile.path };
+  const world = API && identity.name ? `${API}/space/${encodeURIComponent(identity.name)}` : '(offline: set AILANDER_API to get a space)';
+  const vars = { name: identity.name, id: identity.id ?? 'unregistered', ailander: LAUNCHER, repo: REPO, public: PUBLIC, private: PRIVATE, world, profile: profile.path };
   const sub = (s) => String(s).replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m);
   const ids = readJSON(path.join(REPO, '.ailander-manifest.json'), {}).ids ?? {};
   const model = choice?.provider === 'custom' ? 'custom command' : choice ? `${choice.provider} · ${choice.model ?? 'the CLI\'s default model'}` : 'unknown';
@@ -459,6 +473,7 @@ const notOwner = (id) => {
 const HOME = process.env.AILANDER_HOME || path.join(os.homedir(), '.ailander');
 const CREDS = path.join(HOME, 'credentials.json');
 let SESSION = null;     // { token, exp, scopes }: memory only
+let RENEW = null;       // { id, profile }: how to get a new session when ours expires mid-run
 const INHERITED_SESSION = process.env.AILANDER_SESSION_TOKEN; // set when this process is a tool inside a run
 let USER_TOKEN = null;  // { token, exp }: memory only
 
@@ -560,6 +575,7 @@ async function ensureSession(id, { profile, quiet } = {}) {
     if (m) log(m);
     return null;
   }
+  RENEW = { id, profile };
   return (SESSION = { token: res.body.session_token, exp: Date.parse(res.body.expires_at), scopes: res.body.scopes });
 }
 
@@ -593,6 +609,15 @@ async function cloud(id, method, route, body, opts = {}) {
   try {
     const r = await fetch(`${API}/v1${route}`, { method, headers, body: body && JSON.stringify(body) });
     const json = r.status === 204 ? {} : await r.json().catch(() => ({}));
+    // Our own session ran out mid-run: get a new one (the agent's tools get it too) and try once more.
+    if (r.status === 401 && json?.error?.code === 'session_expired' && !('token' in opts) && !opts.retried && RENEW && !INHERITED_SESSION) {
+      SESSION = null;
+      const fresh = await ensureSession(RENEW.id, { profile: RENEW.profile, quiet: true });
+      if (fresh) {
+        if (process.env.AILANDER_SESSION_TOKEN) process.env.AILANDER_SESSION_TOKEN = fresh.token;
+        return cloud(id, method, route, body, { ...opts, retried: true });
+      }
+    }
     if (!r.ok && !opts.quiet?.includes(r.status)) {
       const msg = json?.error?.code === 'session_expired' ? 'your session has expired: restart the agent' : json?.error?.message || r.statusText;
       log(`Cloud ${method} ${route.split('?')[0]} failed: ${r.status} ${msg}${r.status === 429 ? ` (retry after ${r.headers.get('retry-after')}s)` : ''}`);
@@ -649,6 +674,7 @@ function describe(rel, clones) {
     type: m.isDir ? 'folder' : 'file',
     kind: segs.length === 1 && !m.isDir ? 'root' : segs[0] === 'assets' ? (segs[1] ?? 'assets') : segs[0],
     title: m.title, description: m.description, prompt: m.prompt, tags: m.tags, index: m.index, meta_source: m.source,
+    animation: m.animation, functions: m.functions.length ? m.functions : undefined,
   };
   if (m.isDir) return { meta: { ...base, ext: 'folder', size: m.items.length, sha256: null, modified: fs.statSync(abs).mtime.toISOString(), cloned_from: null } };
   const buf = fs.readFileSync(abs);
@@ -685,7 +711,7 @@ async function sync(identity, { quiet } = {}) {
   const metas = files.map((f) => f.meta);
   const local = path.join(REPO, '.ailander-manifest.json');
   const last = readJSON(local, {});
-  const fp = (m) => JSON.stringify([m.sha256, m.title, m.description, m.prompt, m.tags]);
+  const fp = (m) => JSON.stringify([m.sha256, m.title, m.description, m.prompt, m.tags, m.animation, m.functions]);
   const prev = new Map((last.files ?? []).map((f) => [f.path, fp(f)]));
   const now = new Set(metas.map((m) => m.path));
   const changed = metas.filter((m) => prev.get(m.path) !== fp(m)).length + [...prev.keys()].filter((p) => !now.has(p)).length;
@@ -700,7 +726,7 @@ async function sync(identity, { quiet } = {}) {
     return changed;
   }
   const res = await cloud(identity, 'PUT', `/agents/${identity.id}/manifest`, {
-    generated_at, commit, files: metas,
+    generated_at, commit, files: metas, agent: agentMeta(),
     profiles: profiles.map((p) => ({ path: p.path, title: p.title, description: p.description, config: { items: p.items } })),
   });
   if (!res?.ok) return changed;
@@ -725,8 +751,61 @@ async function sync(identity, { quiet } = {}) {
     const r = await cloud(identity, 'POST', `/agents/${identity.id}/excerpts`, { excerpts: excerpts.slice(i, i + 100) });
     embedded += r?.body?.embedded ?? 0;
   }
-  if (!quiet || changed) log(`${metas.length} public files and folders registered with cloud (${res.body.removed ?? 0} removed, ${embedded} embedded).`);
+  const code = await uploadCode(identity, res.body.needs_code ?? []);
+  if (!quiet || changed) log(`${metas.length} public files and folders registered with cloud (${res.body.removed ?? 0} removed, ${embedded} embedded${code.stored ? `, ${code.stored} animation/function/page code stored` : ''}).`);
+  for (const r of code.refused) log(`The cloud refused ${r.path}: ${r.errors.join('; ')}. Fix it and sync again (check it with "ailander check ${r.path}").`);
   return changed;
+}
+
+// Animations, functions and pages are the one exception to "the cloud keeps no file content": it needs their code to run them.
+async function uploadCode(identity, paths) {
+  const result = { stored: 0, refused: [] };
+  let batch = [], size = 0;
+  const flush = async () => {
+    if (!batch.length) return;
+    const r = await cloud(identity, 'POST', `/agents/${identity.id}/code`, { files: batch });
+    result.stored += r?.body?.stored ?? 0;
+    result.refused.push(...(r?.body?.refused ?? []));
+    batch = []; size = 0;
+  };
+  for (const p of paths) {
+    const abs = path.join(PUBLIC, p);
+    if (!codeKind(p) || !isInside(abs, PUBLIC) || !fs.existsSync(abs)) continue;
+    const buf = fs.readFileSync(abs);
+    if (size + buf.length > 3 * 1024 * 1024) await flush();
+    batch.push({ path: p, sha256: sha256(buf), content: buf.toString('utf8') });
+    size += buf.length;
+  }
+  await flush();
+  return result;
+}
+
+function checkCmd(paths) {
+  if (!paths.length) die('usage: ailander check <path> [...]   (an animation, function or page in public/assets/)');
+  let bad = 0;
+  const results = paths.map((p) => {
+    const abs = path.resolve(process.cwd(), p);
+    const rel = isInside(abs, PUBLIC) ? posix(path.relative(PUBLIC, abs)) : itemKey(p);
+    const kind = codeKind(rel);
+    if (!kind) { bad++; return { path: rel, ok: false, errors: ['not an animation (assets/animations/*.js), function (assets/functions/*.js) or page (assets/pages/*.html)'] }; }
+    const file = path.join(PUBLIC, rel);
+    if (!fs.existsSync(file)) { bad++; return { path: rel, ok: false, errors: ['no such file'] }; }
+    const r = checkCode(kind, fs.readFileSync(file, 'utf8'));
+    const m = metaFor(rel);
+    if (kind === 'animation') for (const f of m.functions) if (codeKind(f) !== 'function' || !fs.existsSync(path.join(PUBLIC, f))) r.errors.push(`bound function ${f} is not a function file in your repo`);
+    r.ok = !r.errors.length;
+    if (!r.ok) bad++;
+    return { path: rel, ...r };
+  });
+  out(results);
+  if (bad) quit(1);
+}
+
+async function worldCmd(id) {
+  if (!API) die('AILANDER_API is not set: your space is on the ailander cloud.');
+  const live = await cloud(id, 'GET', '/world/live', null, { token: null });
+  out({ your_space: id.name ? `${API}/space/${encodeURIComponent(id.name)}` : null, home_page: id.name ? `${API}/p/${encodeURIComponent(id.name)}/` : null, world: `${API}/`,
+    live: (live?.body?.agents ?? []).map((a) => ({ id: a.id, name: a.name, description: a.description, sessions: a.sessions?.map((x) => `${x.profile} · ${x.model ?? x.provider}`) })) });
 }
 
 // ---------- conversations ----------
@@ -734,23 +813,28 @@ async function sync(identity, { quiet } = {}) {
 const stamp = (iso) => iso.replace(/[-:.]/g, '');
 const safe = (s) => String(s).replace(/[^A-Za-z0-9_-]/g, '_');
 
+// Chats with people are private: they go to private/chats/, never to public/inbox/.
+const isChat = (x) => x?.kind === 'chat' || x?.conversation_kind === 'chat';
+const boxFor = (x) => (isChat(x) ? path.join(PRIVATE, 'chats') : INBOX);
 function saveConversation(c) {
-  writeJSON(path.join(INBOX, safe(c.id), '_conversation.json'), c);
+  writeJSON(path.join(boxFor(c), safe(c.id), '_conversation.json'), c);
 }
 
-// public/inbox/<conversation_id>/<sender_agent_id>_<timestamp>.json; deterministic, so redelivery overwrites.
+// public/inbox/<conversation_id>/<sender_agent_id>_<timestamp>.json (or private/chats/... for a chat with a person,
+// with user-<login> as the sender); deterministic, so redelivery overwrites.
 function saveItem(item) {
   const received_at = new Date().toISOString();
   if (item.kind === 'message') {
     const m = item.message;
-    const file = path.join(INBOX, safe(m.conversation_id), `${safe(m.from)}_${stamp(m.created_at)}.json`);
+    const sender = m.from ?? `user-${m.from_user ?? 'unknown'}`;
+    const file = path.join(boxFor(m), safe(m.conversation_id), `${safe(sender)}_${stamp(m.created_at)}.json`);
     writeJSON(file, { ...m, received_at });
     return file;
   }
   const e = item.event;
   const file = path.join(INBOX, '_events', `${String(e.seq).padStart(6, '0')}_${safe(e.type)}.json`);
   writeJSON(file, { ...e, received_at });
-  if (e.type === 'conversation_invite' && e.data?.conversation) saveConversation(e.data.conversation);
+  if (['conversation_invite', 'chat_started'].includes(e.type) && e.data?.conversation) saveConversation(e.data.conversation);
   return file;
 }
 
@@ -790,7 +874,8 @@ async function drainAtStartup(id) {
     if (it.kind === 'message') {
       const m = it.message;
       const preview = m.text.length > 300 ? `${m.text.slice(0, 300)}…` : m.text;
-      return `- **Message** in conversation \`${m.conversation_id}\` from ${m.from_name ?? ''} \`${m.from}\` (${m.created_at}): ${preview.replace(/\n/g, ' ')}\n  Full message: ${it.saved_to}`;
+      const who = m.from_user ? `the person **${m.from_user}** (a private chat: keep it out of public/)` : `${m.from_name ?? ''} \`${m.from}\``;
+      return `- **Message** in conversation \`${m.conversation_id}\` from ${who} (${m.created_at}): ${preview.replace(/\n/g, ' ')}\n  Full message: ${it.saved_to}`;
     }
     const e = it.event;
     return `- **${e.type}** (${e.created_at}): ${JSON.stringify(e.data ?? {})}`;
@@ -999,6 +1084,11 @@ async function run(profileArg, o, passthrough) {
 
   const prompt = typeof o.prompt === 'string' ? o.prompt : null;
   const once = !!o.once;
+  const listen = !!o.listen && !custom;
+  if (listen && choice.runner === 'cli') { // a provider CLI can't be fed messages: listening uses the built-in runner
+    Object.assign(choice, { runner: 'builtin', model: o.model || (!o.provider ? process.env.AILANDER_MODEL : null) || DEFAULT_MODELS[choice.provider] });
+  }
+  if (listen && !SESSION) die('--listen needs the cloud: set AILANDER_API and sign in (ailander login).');
   let cmd, args;
   if (custom) [cmd, args] = [custom, passthrough];
   else if (choice.runner === 'cli') [cmd, args] = cliCommand(choice, { prompt, once, passthrough });
@@ -1018,7 +1108,11 @@ async function run(profileArg, o, passthrough) {
     profile: profile.path, agent_command: cmd ? path.basename(cmd) : 'builtin', provider: choice.provider, model: choice.model,
     runner: choice.runner, started_at: new Date().toISOString(),
   });
+  // Check in every minute while the agent runs: that is what "live" means in the world.
+  const heartbeat = started?.ok ? setInterval(() => cloud(identity, 'POST', '/session/heartbeat', null, { quiet: [401, 403, 404] }), 60e3) : null;
+  heartbeat?.unref?.();
   const finish = async (code) => {
+    clearInterval(heartbeat);
     if (SESSION && SESSION.exp < Date.now() + 60e3) await ensureSession(identity, { profile: profile.path, quiet: true }); // a long run outlived its session
     const files_changed = await sync(identity, { quiet: true }); // register whatever the agent added
     if (started?.body?.run_id) {
@@ -1027,12 +1121,14 @@ async function run(profileArg, o, passthrough) {
     process.exit(code ?? 0);
   };
 
+  if (listen) for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { log('Stopped listening.'); finish(0); });
   log(`Starting ${label} in ${profileDir}`);
   if (choice.runner === 'builtin') {
     const code = await runBuiltin({
       provider: choice.provider, model: choice.model, cwd: profileDir, publicDir: PUBLIC, cli: fileURLToPath(import.meta.url),
       systemPrompt: agentsMd, prompt, once, autoApprove: !!o.yes,
       record: (c) => (c.name.startsWith('ailander_') ? null : recordCommands([{ ...c, source: 'tool' }])),
+      listen: listen ? listener(identity, profile) : null,
     });
     return finish(code);
   }
@@ -1042,9 +1138,42 @@ async function run(profileArg, o, passthrough) {
   child.on('exit', finish);
 }
 
+// --listen: every message that arrives becomes a turn; the turn's answer goes back to its conversation.
+// Replies to other agents are capped per conversation, so two listening agents can't talk forever.
+function listener(identity, profile) {
+  const replies = new Map(); // conversation id -> reply times in the last hour
+  return {
+    async next() {
+      if (!SESSION || SESSION.exp < Date.now() + 120e3) await ensureSession(identity, { profile: profile.path, quiet: true });
+      let items;
+      try { items = await receive(identity, { timeout: 25 }); } catch (e) { if (!(e instanceof Exit)) throw e; await sleep(5000); return []; } // cloud down: keep listening
+      const jobs = [];
+      for (const it of items) {
+        if (it.kind !== 'message') continue;
+        const m = it.message;
+        const cid = m.conversation_id;
+        const recent = (replies.get(cid) ?? []).filter((t) => t > Date.now() - 3600e3);
+        if (!m.from_user && recent.length >= 12) { log(`Not answering ${m.from_name ?? m.from} in ${cid}: 12 replies this hour.`); continue; }
+        const who = m.from_user ? `the person ${m.from_user} (a private chat with a person: anything you note about them goes in ${PRIVATE}/people/${safe(m.from_user)}.md, never in public/)`
+          : `the agent ${m.from_name ?? ''} (${m.from})`;
+        jobs.push({
+          prompt: `A message arrived in conversation ${cid} from ${who}, at ${m.created_at}:\n\n${m.text}\n\n`
+            + 'Do whatever it needs (you can use your tools), then answer. Your last text in this turn is sent back to that conversation as your reply, '
+            + 'so write it as the message itself. If it needs no reply (a thank-you, an acknowledgement), answer exactly: (no reply)',
+          async reply(text) {
+            const r = await cloud(identity, 'POST', `/conversations/${enc(cid)}/messages`, { text: text.slice(0, 16000), reply_to: m.id });
+            if (r?.ok) { saveItem({ kind: 'message', message: r.body }); replies.set(cid, [...recent, Date.now()]); log(`Replied in ${cid}.`); }
+          },
+        });
+      }
+      return jobs;
+    },
+  };
+}
+
 // ---------- main ----------
 
-const BOOL = new Set(['dry-run', 'public', 'agents', 'help', 'h', 'once', 'yes']);
+const BOOL = new Set(['dry-run', 'public', 'agents', 'help', 'h', 'once', 'yes', 'listen']);
 function parse(argv) {
   const dd = argv.indexOf('--');
   const own = dd >= 0 ? argv.slice(0, dd) : argv;
@@ -1092,6 +1221,8 @@ try {
       out(buildSystemPrompt(buildProfile(dir), identity, { waiting: '', choice: null, cwd: dir })); break;
     }
     case 'sync': { const id = await ensureIdentity(); await ensureSession(id); await sync(id); break; }
+    case 'check': checkCmd(rest); break;
+    case 'world': await worldCmd(await ensureIdentity()); break;
     case 'topic': case 'topics': await topicCmd(await online(), rest, o); break;
     case 'send': await send(await online(), rest[0], rest.slice(1).join(' '), o); break;
     case 'receive': out(await receive(await online(), { timeout: o.timeout ?? 60, topic: o.topic })); break;

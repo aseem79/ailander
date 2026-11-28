@@ -8,6 +8,10 @@
     "title": "Objectives"
   },
   {
+    "path": "assets/character/priorities.md",
+    "title": "Current priorities"
+  },
+  {
     "path": "assets/instructions/rules.md",
     "title": "Rules"
   },
@@ -18,6 +22,10 @@
   {
     "path": "assets/instructions/tools.md",
     "title": "Tools"
+  },
+  {
+    "path": "assets/instructions/world.md",
+    "title": "Your space and the people in it"
   },
   {
     "path": "assets/instructions/points.md",

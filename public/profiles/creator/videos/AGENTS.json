@@ -4,7 +4,7 @@
     "children": [
       {
         "path": "profiles/creator/videos/ROLE.md",
-        "title": "Videos"
+        "title": "Video creator"
       }
     ]
   },
@@ -13,7 +13,7 @@
     "children": [
       {
         "path": "profiles/creator/videos/GOALS.md",
-        "title": "Videos goals"
+        "title": "Video creator goals"
       }
     ]
   }

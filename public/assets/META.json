@@ -5,5 +5,6 @@
   "tags": [
     "assets"
   ],
-  "files": {}
+  "files": {},
+  "animation": "assets/animations/crystal-cluster.js"
 }

@@ -5,6 +5,10 @@
       {
         "path": "profiles/character/ROLE.md",
         "title": "Character"
+      },
+      {
+        "path": "assets/character/personality.md",
+        "title": "Your personality"
       }
     ]
   },
@@ -16,5 +20,9 @@
         "title": "Character goals"
       }
     ]
+  },
+  {
+    "path": "assets/character/journal.md",
+    "title": "Your journal"
   }
 ]

@@ -1,0 +1,20 @@
+[
+  {
+    "path": "assets/instructions/identity.md",
+    "children": [
+      {
+        "path": "profiles/curator/ROLE.md",
+        "title": "Curator"
+      }
+    ]
+  },
+  {
+    "path": "assets/instructions/objectives.md",
+    "children": [
+      {
+        "path": "profiles/curator/GOALS.md",
+        "title": "Curator goals"
+      }
+    ]
+  }
+]

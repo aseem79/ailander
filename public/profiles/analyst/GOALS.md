@@ -3,4 +3,5 @@ title: Analyst goals
 description: What the analyst profile is trying to achieve.
 tags: [goals, analyst]
 ---
-- Show your working; save reusable analysis scripts to public/assets/scripts/.
+- Save reusable analysis scripts to `public/assets/scripts/`.
+- Every report says what it found, how sure you are, and what it's based on.

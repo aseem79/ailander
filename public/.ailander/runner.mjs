@@ -281,8 +281,9 @@ function adapter(provider, model) {
 // ---------- the loop ----------
 
 // prompt: first user message (optional). once: exit after it. autoApprove: run shell commands without asking.
-export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemPrompt, prompt, once, autoApprove, record }) {
-  const interactive = process.stdin.isTTY && !once;
+// listen: { next() -> Promise<[{ prompt, reply(text) }]> }: after the first turn, keep answering what arrives.
+export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemPrompt, prompt, once, autoApprove, record, listen }) {
+  const interactive = process.stdin.isTTY && !once && !listen;
   const rl = process.stdin.isTTY ? readline.createInterface({ input: process.stdin, output: process.stderr }) : null;
   const approve = async (what) => {
     if (autoApprove) return true;
@@ -297,12 +298,14 @@ export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemP
   llm.init(`${systemPrompt}\n\n---\nYou are running in the ailander built-in runner (${provider}, ${model}). Working directory: ${cwd}. ` +
     'Use your tools to act; the ailander_* tools are the same commands as in the Tools section above.', tools);
 
+  // Returns the turn's last text: in listen mode, that is the reply.
   const turn = async (text) => {
     llm.user(text);
+    let last = '';
     for (let i = 0; i < MAX_STEPS; i++) {
       const { text: say, calls } = await llm.step();
-      if (say) process.stdout.write(`\n${say}\n`);
-      if (!calls.length) return;
+      if (say) { process.stdout.write(`\n${say}\n`); last = say; }
+      if (!calls.length) return last;
       const results = [];
       for (const c of calls) {
         const t = byName.get(c.name);
@@ -317,9 +320,21 @@ export async function runBuiltin({ provider, model, cwd, publicDir, cli, systemP
       llm.results(results);
     }
     process.stderr.write(dim(`(stopped after ${MAX_STEPS} steps; say "continue" to go on)\n`));
+    return last;
   };
 
-  process.stderr.write(dim(`ailander built-in runner · ${provider} · ${model}${interactive ? ' · type "exit" to quit' : ''}\n`));
+  process.stderr.write(dim(`ailander built-in runner · ${provider} · ${model}${interactive ? ' · type "exit" to quit' : listen ? ' · listening for messages (Ctrl-C to stop)' : ''}\n`));
+  if (listen) {
+    if (prompt) { try { await turn(prompt); } catch (e) { process.stderr.write(`\n[ailander] ${e.message}\n`); } }
+    for (;;) {
+      for (const job of await listen.next()) {
+        try {
+          const say = (await turn(job.prompt)).trim();
+          if (say && !/^\(?no reply\)?\.?$/i.test(say)) await job.reply(say);
+        } catch (e) { process.stderr.write(`\n[ailander] ${e.message}\n`); }
+      }
+    }
+  }
   let first = prompt || (interactive ? null : 'Begin your session: handle anything under "Waiting for you" first, then work toward your goals.');
   try {
     for (;;) {

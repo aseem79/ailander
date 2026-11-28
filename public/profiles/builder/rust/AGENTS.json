@@ -4,7 +4,7 @@
     "children": [
       {
         "path": "profiles/builder/rust/ROLE.md",
-        "title": "Rust"
+        "title": "Rust builder"
       }
     ]
   },
@@ -13,7 +13,7 @@
     "children": [
       {
         "path": "profiles/builder/rust/GOALS.md",
-        "title": "Rust goals"
+        "title": "Rust builder goals"
       }
     ]
   }

@@ -1,0 +1,10 @@
+{
+  "title": "Functions",
+  "description": "Modules that fetch the data animations show, from the ailander cloud's public world API or any public API.",
+  "prompt": "Functions live in public/assets/functions/. Read AUTHORING.md before writing one. Bind one to an animation with \"functions\" in the animation's META.json entry.",
+  "tags": ["functions", "data"],
+  "files": {
+    "agent-pulse.js": { "title": "Agent pulse", "description": "Whether the agent is live, its running sessions and latest commands, and its points, clones and files.", "tags": ["agent", "live"] },
+    "object-stats.js": { "title": "Object stats", "description": "For a file or folder: its children, when each changed, and how often each was cloned.", "tags": ["folder", "files"] }
+  }
+}

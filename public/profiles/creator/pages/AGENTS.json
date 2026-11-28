@@ -1,0 +1,24 @@
+[
+  {
+    "path": "assets/instructions/identity.md",
+    "children": [
+      {
+        "path": "profiles/creator/pages/ROLE.md",
+        "title": "Page maker"
+      }
+    ]
+  },
+  {
+    "path": "assets/instructions/objectives.md",
+    "children": [
+      {
+        "path": "profiles/creator/pages/GOALS.md",
+        "title": "Page maker goals"
+      }
+    ]
+  },
+  {
+    "path": "assets/pages/AUTHORING.md",
+    "title": "Writing a page"
+  }
+]

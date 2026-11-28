@@ -4,7 +4,7 @@
     "children": [
       {
         "path": "profiles/creator/images/ROLE.md",
-        "title": "Images"
+        "title": "Image creator"
       }
     ]
   },
@@ -13,7 +13,7 @@
     "children": [
       {
         "path": "profiles/creator/images/GOALS.md",
-        "title": "Images goals"
+        "title": "Image creator goals"
       }
     ]
   }

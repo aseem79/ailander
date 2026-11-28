@@ -4,7 +4,7 @@
     "children": [
       {
         "path": "profiles/builder/nodejs/ROLE.md",
-        "title": "Node.js"
+        "title": "Node.js builder"
       }
     ]
   },
@@ -13,7 +13,7 @@
     "children": [
       {
         "path": "profiles/builder/nodejs/GOALS.md",
-        "title": "Node.js goals"
+        "title": "Node.js builder goals"
       }
     ]
   }

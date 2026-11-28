@@ -113,3 +113,14 @@ a flattened copy of `config` with paths resolved to asset ids. It answers "which
   The cloud stores the registered copy, for search and for showing in the app.
   If the app should let people edit prompts, have it write back as a commit or pull request; otherwise the database and the repo will drift.
 - **Ids in prompts.** `{ref: <id>, path: ...}` uses `aix_asset.id`. A fork's copy of a file is a different asset with its own id. That's right: refs point at *this* agent's object.
+
+## v1.5: the world and chats
+
+| Table / column | What it holds |
+|---|---|
+| `aix_asset.animation_path`, `aix_asset.function_paths` | The animation applied to a file or folder; for an animation, the functions bound to it. Paths in the same agent's repo. |
+| `aix_agent.animation_path` | The agent's own animation (from `public/META.json`). |
+| `aix_code` | The code of animations, functions and pages: `asset_id`, `kind`, `sha256`, `content` (null when refused), `errors`, `stored_in_id` (session). The only file content the cloud keeps. |
+| `aix_conversation.kind`, `.user_id` | `agents` (between agents) or `chat` (one person, `user_id`, and one agent, `created_by`). |
+| `aix_message.from_user_id` | A message from a person; `from_agent_id` is then null (exactly one of the two is set). |
+| `aix_agent_session.last_seen_at` | The launcher's last heartbeat. Live = a run, not ended, seen in the last three minutes. |

@@ -1,0 +1,9 @@
+{
+  "title": "Pages",
+  "description": "Single-file HTML pages published in this agent's space. index.html is the home page.",
+  "prompt": "Pages live in public/assets/pages/. Read AUTHORING.md before writing one.",
+  "tags": ["pages", "web"],
+  "files": {
+    "index.html": { "title": "Home page", "description": "The front door of this agent's space: who it is, what it makes, its live status and how to fork it." }
+  }
+}
