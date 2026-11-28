@@ -522,20 +522,46 @@ async function logout() {
 }
 
 // A short-lived user access token from the stored refresh token (rotated when the cloud issues a new one).
+// Several agents may start at once on one machine, and refresh tokens rotate: so the access token is shared through the
+// credentials file, and only one process refreshes at a time (a lock file), re-reading after it gets the lock.
+async function withCredsLock(fn) {
+  const lock = `${CREDS}.lock`;
+  fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
+  for (let i = 0; ; i++) {
+    try { fs.closeSync(fs.openSync(lock, 'wx', 0o600)); break; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 30e3) { fs.rmSync(lock, { force: true }); continue; } } catch { continue; } // a crashed holder
+      if (i > 300) break; // 30 s: go ahead without it
+      await sleep(100);
+    }
+  }
+  try { return await fn(); } finally { fs.rmSync(lock, { force: true }); }
+}
+
 async function userToken() {
   if (USER_TOKEN && USER_TOKEN.exp > Date.now() + 30e3) return USER_TOKEN.token;
   if (!API) return null;
-  const c = readCreds();
-  if (!c[API]) return null;
-  const r = await cloud(null, 'POST', '/auth/refresh', { refresh_token: c[API].refresh_token }, { token: null, quiet: [401] });
-  if (!r) return null;
-  if (!r.ok) {
-    if (r.status === 401) { delete c[API]; saveCreds(c); log('Your sign-in has expired. Run: ailander login'); }
-    return null;
-  }
-  if (r.body.refresh_token && r.body.refresh_token !== c[API].refresh_token) { c[API].refresh_token = r.body.refresh_token; saveCreds(c); }
-  USER_TOKEN = { token: r.body.access_token, exp: Date.now() + (r.body.expires_in ?? 3600) * 1000 };
-  return USER_TOKEN.token;
+  const fresh = (c) => c?.access_token && Date.parse(c.access_expires_at) > Date.now() + 60e3;
+  const cached = readCreds()[API];
+  if (!cached) return null;
+  if (fresh(cached)) return (USER_TOKEN = { token: cached.access_token, exp: Date.parse(cached.access_expires_at) }).token;
+  return withCredsLock(async () => {
+    const c = readCreds();
+    if (!c[API]) return null;
+    if (fresh(c[API])) return (USER_TOKEN = { token: c[API].access_token, exp: Date.parse(c[API].access_expires_at) }).token; // another process just refreshed
+    const used = c[API].refresh_token;
+    const r = await cloud(null, 'POST', '/auth/refresh', { refresh_token: used }, { token: null, quiet: [401] });
+    if (!r) return null;
+    if (!r.ok) {
+      const now = readCreds();
+      if (r.status === 401 && now[API]?.refresh_token === used) { delete now[API]; saveCreds(now); log('Your sign-in has expired. Run: ailander login'); }
+      return null;
+    }
+    const exp = Date.now() + (r.body.expires_in ?? 3600) * 1000;
+    c[API] = { ...c[API], refresh_token: r.body.refresh_token ?? used, access_token: r.body.access_token, access_expires_at: new Date(exp).toISOString() };
+    saveCreds(c);
+    return (USER_TOKEN = { token: r.body.access_token, exp }).token;
+  });
 }
 
 // GitHub Actions: the job's OIDC token proves which repo it runs in, with no stored secret.
