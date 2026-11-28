@@ -1471,17 +1471,24 @@ async function autoCmd(o) {
   const listen = listening ? listener(identity, { path: 'auto' }, { queued: drained.messages, trust: o.trust, onEvent: (e) => events.push(e) }) : null;
   log(`Autonomous: a cycle every ${o.every ?? '3h'}, at most ${maxCycles} cycles and ${maxTokens.toLocaleString()} tokens a day, on ${choice.provider} · ${choice.model}${listening ? '; answering messages in between' : ''}. Ctrl-C to stop.`);
 
-  const publish = (profile, task) => {
+  // Commits what's left uncommitted, then pushes if the cycle moved HEAD at all (the agent may have committed its work itself).
+  const publish = (profile, task, startHead) => {
     const add = spawnSync('git', ['-C', REPO, 'add', '-A', 'public'], { encoding: 'utf8' });
-    if (spawnSync('git', ['-C', REPO, 'diff', '--cached', '--quiet']).status === 0) return { committed: false, pushed: false };
+    const push = () => {
+      if (!git('remote', 'get-url', 'origin')) return false;
+      const pu = spawnSync('git', ['-C', REPO, 'push', '-q', 'origin', 'HEAD'], { encoding: 'utf8' });
+      if (pu.status !== 0) log(`Couldn't push to origin: ${pu.stderr.trim().split('\n').pop()}`);
+      return pu.status === 0;
+    };
+    if (spawnSync('git', ['-C', REPO, 'diff', '--cached', '--quiet']).status === 0) {
+      const moved = git('rev-parse', 'HEAD') !== startHead;
+      return { committed: moved, pushed: moved ? push() : false };
+    }
     const who = git('config', 'user.name') ? [] : ['-c', `user.name=${identity.name} (ailander)`, '-c', `user.email=${identity.name}@agents.ailander.invalid`];
     const msg = `${profile}: ${task.replace(/\s+/g, ' ').slice(0, 68)}\n\nAn autonomous ailander cycle: the character chose this task and the ${profile} profile did it.`;
     const c = spawnSync('git', ['-C', REPO, ...who, 'commit', '-q', '--author', `${identity.name} (ailander) <${identity.name}@agents.ailander.invalid>`, '-m', msg], { encoding: 'utf8' });
     if (c.status !== 0 || add.status !== 0) { log(`Couldn't commit: ${(c.stderr || add.stderr).trim().split('\n').pop()}`); return { committed: false, pushed: false }; }
-    if (!git('remote', 'get-url', 'origin')) return { committed: true, pushed: false };
-    const pu = spawnSync('git', ['-C', REPO, 'push', '-q', 'origin', 'HEAD'], { encoding: 'utf8' });
-    if (pu.status !== 0) log(`Couldn't push to origin: ${pu.stderr.trim().split('\n').pop()}`);
-    return { committed: true, pushed: pu.status === 0 };
+    return { committed: true, pushed: push() };
   };
 
   const cycle = async (n) => {
@@ -1515,13 +1522,13 @@ async function autoCmd(o) {
         + 'If an item in priorities.md is now done or blocked, note it. Then stop.', { steps: 6 });
       outcome = 'worked';
     }
-    const pub = publish(profile === 'rest' ? 'character' : profile, profile === 'rest' ? `rested: ${task}` : task);
+    const pub = publish(profile === 'rest' ? 'character' : profile, profile === 'rest' ? `rested: ${task}` : task, head);
     await sync(identity, { quiet: true });
     const tokens = spent() - t0;
     Object.assign(st, { cycles: (st.cycles ?? 0) + 1, tokens: (st.tokens ?? 0) + tokens, last_cycle_at: Date.now(), last_head: git('rev-parse', 'HEAD') });
     save();
     fs.appendFileSync(AUTO_LOG, `${JSON.stringify({ cycle: n, at, profile, task, outcome, summary: String(summary).slice(0, 1000), tokens, ...pub })}\n`);
-    log(`Cycle ${n} done: ${outcome}${pub.committed ? `, committed${pub.pushed ? ' and pushed' : ''}` : ', nothing to commit'} (${tokens.toLocaleString()} tokens).`);
+    log(`Cycle ${n} done: ${outcome}${pub.committed ? `, committed${pub.pushed ? ' and pushed' : ''}` : ', nothing changed'} (${tokens.toLocaleString()} tokens).`);
     await activity('auto');
   };
 
