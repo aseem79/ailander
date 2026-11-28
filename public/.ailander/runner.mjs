@@ -15,7 +15,7 @@ export const DEFAULT_MODELS = {
   claude: 'claude-opus-5-5',
   openai: 'gpt-6-astra',
   gemini: 'gemini-3.1-pro-preview',
-  openrouter: 'anthropic/claude-sonnet-5.5', // a fixed model: openrouter/auto sometimes routes tool use to models that garble it
+  openrouter: 'deepseek/deepseek-v4.1-flash-1017', // DeepSeek V4.1 Flash. A fixed model: openrouter/auto sometimes routes tool use to models that garble it
 };
 
 export const KEY_VARS = {
